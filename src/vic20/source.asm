@@ -119,8 +119,8 @@ seglen: .word 0
 	lda #ERR_BUFFER_FULL
 	rts
 
-@ins:	jsr __src_mark_dirty	; the gap has room for the character
-	pla
+@ins:	pla
+	jsr __src_mark_dirty	; the gap has room for the character
 	ldy cursorzp+1
 	bmi @done		; out of range
 
@@ -130,7 +130,7 @@ seglen: .word 0
 	bne @insdone
 
 	incw line
-	jsr on_line_inserted
+	jsr errlog::inserted
 	incw lines
 	lda #$ff
 	sta zp::srcx
@@ -186,19 +186,6 @@ seglen: .word 0
 	sta ram::dst+2
 	jsr ram::copy
 	RETURN_OK
-.endproc
-
-;*******************************************************************************
-; ON LINE INSERTED
-; Callback to handle a line insertion. Various state needs to be shifted when
-; this occurs (breakpoints, etc.)
-.proc on_line_inserted
-	; TODO:
-	; update debug info: find all line programs in the current file with
-	; start lines greater than the current line and increment those
-
-	CALLMAIN errlog::inserted
-	rts
 .endproc
 
 ;*******************************************************************************
@@ -683,12 +670,9 @@ seglen: .word 0
 ;-------------------------------------------------------------------------------
 ; .X = bytes before the cursor in this segment (max $ff), moving to the
 ; previous segment if there are none. .C is set at the start of the buffer.
-@avail:	lda cursorzp
-	sec
-	sbc #<data
-	tax
+@avail:	ldx cursorzp		; source data starts on a page boundary
 	lda cursorzp+1
-	sbc #>data
+	cmp #>data
 	beq :+
 	ldx #$ff
 :	ldy #$00
@@ -721,6 +705,7 @@ seglen: .word 0
 ;  - .A: the character to insert
 ; OUT:
 ;  - .C: set if the character could not be inserted (buffer full)
+;  - .A: accepted byte (LF normalized to CR), zero if filtered, or error
 .export __src_insert_on_load
 .proc __src_insert_on_load
 	cmp #$0a
@@ -734,9 +719,9 @@ seglen: .word 0
 :	cmp #$09
 	beq @store
 	cmp #$20
-	bcc @done
+	bcc @ignored
 	cmp #$80
-	bcs @done		; not displayable, don't insert
+	bcs @ignored		; not displayable, don't insert
 
 @store:	; make sure there is room for the character
 	ldy end+1
@@ -757,6 +742,10 @@ seglen: .word 0
 	incw end
 	jsr deactivate_source
 @done:	RETURN_OK
+
+@ignored:
+	lda #$00
+	RETURN_OK
 
 @full:	lda #ERR_BUFFER_FULL
 	sec
@@ -782,6 +771,8 @@ seglen: .word 0
 ; IN:
 ;   - .A: maximum characters
 ;   - .XY: destination to read to
+; OUT:
+;   - .Y: count of bytes read, excluding the terminator
 .export __src_readspan
 .proc __src_readspan
 @max=zp::banktmp

@@ -215,7 +215,8 @@ Inside an explicit scope, `@` labels stay in that scope even when another
 ordinary label is defined.
 
 Up to 16 scopes may be open, counting procedures. Scope names must be single,
-non-local identifiers.  Fully qualified names must be 255 charactersor less.
+non-local identifiers. A name can be up to 64 characters long, including scope
+prefixes and separators.
 
 ### Local labels
 

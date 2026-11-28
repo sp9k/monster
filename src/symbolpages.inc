@@ -3,6 +3,7 @@
 .import __sympage_load
 .import __sympage_store
 .import __sympage_copy_record
+.import __sympage_copy_edit
 .import __sympage_name_buffer
 .import __sympage_scope_buffer
 .import __sympage_link_owner_set
@@ -11,7 +12,12 @@
 .scope sympage
 	load        = __sympage_load
 	store       = __sympage_store
+.ifdef c64
+	.import __sympage_copy_index_key
+	copy_index_key = __sympage_copy_index_key
+.endif
 	copy_record = __sympage_copy_record
+	copy_edit   = __sympage_copy_edit
 	name_buffer = __sympage_name_buffer
 	scope_buffer = __sympage_scope_buffer
 	link_owner_set = __sympage_link_owner_set

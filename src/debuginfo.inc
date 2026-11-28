@@ -1,6 +1,11 @@
 .importzp __debug_src_line
 .importzp __debug_file
 
+.import __debug_buffer_fileid
+.import __debug_discovery_fileid
+.import __debug_edit_fileid, __debug_close_source, __debug_name_source
+.import __debug_scratch_buffer
+.import __debug_dump_symbol_file
 .import __debug_addr2line
 .import __debug_end_block
 .import __debug_get_filename
@@ -31,8 +36,18 @@ BLOCK_LINE_PROG      = 10
 BLOCK_PROG_STOP_ADDR = 12
 SIZEOF_BLOCK_HEADER  = 14
 
+.import __debug_prepare_object_files, __debug_dump_prepared
 .scope dbgi
+	prepare_object_files = __debug_prepare_object_files
+	dump_prepared = __debug_dump_prepared
 	; Direct entries in FINAL_BANK_DEBUG (use CALL, not CALLMAIN).
+	buffer_fileid = __debug_buffer_fileid
+	discovery_fileid = __debug_discovery_fileid
+	edit_fileid  = __debug_edit_fileid
+	close_source = __debug_close_source
+	name_source  = __debug_name_source
+	scratch_buffer = __debug_scratch_buffer
+	dump_symbol_file = __debug_dump_symbol_file
 	preparefiles = __debug_prepare_files
 	dumpfiles    = __debug_dump_files
 	loadfiles    = __debug_load_files

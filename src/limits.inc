@@ -4,6 +4,7 @@
 ;*******************************************************************************
 ; ASSEMBLER
 .define MAX_IFS 8		; max nesting depth for .if/.endif
+.define MAX_LABEL_LEN $40	; full name, including namespace/local prefixes
 
 ;*******************************************************************************
 ; LINKER

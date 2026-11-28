@@ -27,6 +27,7 @@
 .export macro_addresses
 .export macros
 
+.import __discover_valid
 .import __MACROBSS_LOAD__
 .import __mac_clear_mutables
 .import __mac_verify_property
@@ -75,6 +76,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	jsr __mac_clear_mutables
 	lda #$00
 	sta nummacros
+	sta __discover_valid
 
 	; init address for first macro that will be created
 	ldxy #macros
@@ -192,6 +194,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	lda @dst+1
 	sta __mac_top+1
 	inc nummacros
+	lsr __discover_valid	; source tokens can now resolve to this macro
 	RETURN_OK
 @ret:	rts
 .endproc

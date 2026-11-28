@@ -184,10 +184,11 @@ rowbuf: .res LINESIZE	; row being composed
 ;------------------------------------------------------------------------------
 ; print the number of labels used and how many are available
 @labels:
+	CALLMAIN lbl::index
 	; push the number of labels used
-	lda lbl::num
+	lda lbl::indexed_count
 	pha
-	lda lbl::num+1
+	lda lbl::indexed_count+1
 	pha
 
 	ldxy #@labels_msg

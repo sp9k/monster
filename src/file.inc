@@ -14,6 +14,7 @@
 .import __file_load_bin
 .import __file_load_binv
 .import __file_load_src
+.import __file_source_column
 .import __file_open
 .import __file_open_r
 .import __file_open_r_prg
@@ -27,6 +28,7 @@
 .import __file_write_banner
 
 .scope file
+	source_column = __file_source_column
 	close            = __file_close
 	closeall         = __file_closeall
 	eof              = __file_eof

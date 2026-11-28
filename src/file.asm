@@ -29,6 +29,7 @@
 ;*******************************************************************************
 
 .include "config.inc"
+.include "discovery.inc"
 .include "errors.inc"
 .include "io.inc"
 .include "kernal.inc"
@@ -74,6 +75,9 @@ __file_load_address_end = rd
 .BSS
 ;*******************************************************************************
 secondaryaddr:	.byte 0	; secondary address to use on file open
+.export __file_source_column
+__file_source_column:
+source_column: .byte 0	; accepted bytes in the current line for "discovery"
 
 .export __file_eof
 __file_eof:	.byte 0	; if !0, EOF; only valid after call to readb or getline
@@ -184,9 +188,11 @@ BANKED_CODE "FILEDIR", FINAL_BANK_FILEDIR
 ; OUT:
 ;  - .C: set on error
 loadsrc:
+	pha			; preserve the input handle for CHKIN
+	CALLMAIN discover::begin
+	pla
 	ldx #$00
-	stx isbin		; not binary (load to source buff)
-	sta secondaryaddr	; use handle as secondary address
+	stx isbin
 
 	; fall through
 
@@ -207,12 +213,29 @@ OSPROC load
 	jsr krn::chrin	; call CHRIN (get a byte from file)
 	jsr putb	; write the byte to source/memory
 	bcc @l0
-	rts		; failed to write byte return err
+	jmp @abort		; failed to write a source or binary byte
 @err_or_eof:
 	eor #$40
 	beq @eof	; if EOF, return
-@error:	jmp fgeterr
-@eof:	RETURN_OK
+@error:	jsr fgeterr
+
+	; discard label locations from an incomplete source load
+@abort:	pha
+	lda isbin
+	bne @failed
+	CALLMAIN discover::invalidate	; abort label position loading
+
+@failed:
+	pla
+	sec
+	rts
+
+	; finish the last line and record any definitions waiting for EOF
+@eof:	lda isbin
+	bne @ok
+	jsr line_done
+	CALL FINAL_BANK_MACROS, discover::commit
+@ok:	RETURN_OK
 ENDOSPROC
 
 ;*******************************************************************************
@@ -695,8 +718,7 @@ ENDOSPROC
 ;  - .C: set if the byte could not be written to the destination
 .proc putb
 	ldx isbin
-	bne @mem
-@src:	jmp src::insert_on_load
+	beq insert_source
 @mem:	ldxy __file_load_address
 	cmpw __file_load_address_end
 	bcc :+
@@ -720,6 +742,45 @@ ENDOSPROC
 	sta (__file_load_address),y
 @done:	incw __file_load_address
 	RETURN_OK
+.endproc
+
+;*******************************************************************************
+; INSERT SOURCE
+; Inserts a byte and collects accepted characters for line discovery.
+; IN:
+;   - .A: byte from the source file
+; OUT:
+;   - .C: set if the source buffer is full
+;   - .A: source insertion error on failure
+.proc insert_source
+	jsr src::insert_on_load
+	bcs @ret
+	cmp #$00
+	beq @ok
+	cmp #$0d
+	beq line_done
+
+	; collect accepted characters up to the scan limit
+	ldx source_column
+	cpx #MAX_LINE_LEN+1
+	bcs @ok
+	sta mem::linebuffer,x
+
+	inc source_column
+@ok:	clc
+@ret:	rts
+.endproc
+
+;*******************************************************************************
+; LINE DONE
+; Records label locations at each newline and at the end of the file.
+; IN:
+;   - source_column:   physical length capped at MAX_LINE_LEN+1
+;   - mem::linebuffer: line contents
+; OUT:
+;   - .C: clear
+.proc line_done
+	JUMPMAIN discover::line
 .endproc
 
 ;*******************************************************************************

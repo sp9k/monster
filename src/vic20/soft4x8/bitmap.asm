@@ -41,6 +41,7 @@ VSCREEN_WIDTH = 80	; virtual screen size (in 8-pixel characters)
 ;*******************************************************************************
 .BSS
 blank_backup: .res 16
+.export __screen_blanked = blanked
 blanked:      .byte 0	; !0 if the screen is currently blanked
 
 .CODE

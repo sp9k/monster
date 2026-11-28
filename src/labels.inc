@@ -1,4 +1,6 @@
 .import __label_add
+.import __label_discover, __label_find_value, __label_invalidate_file
+.import __label_queue_edit, __label_begin_edits, __label_end_edits
 .import __label_addanon
 .import __label_addrmode
 .import __label_address_by_id
@@ -7,8 +9,8 @@
 .import __label_by_addr
 .import __label_clr
 .import __label_count_floats
-.import __label_dump
-.import __label_find
+.import __label_dump, __label_dump_program
+.import __label_find, __label_find_exact
 .import __label_get_addr
 .import __label_get_banon
 .import __label_get_fanon
@@ -16,7 +18,7 @@
 .import __label_get_name
 .import __label_get_segment
 .import __label_id_by_alpha_index
-.import __label_index
+.import __label_index, __label_indexed_count
 .import __label_is_local
 .import __label_isvalid
 .import __label_load
@@ -52,8 +54,18 @@ SYM_UNRESOLVED = $ffff	; magic value for unresolved symbol ID
 .import __sympage_name_buffer
 
 .scope lbl
+	indexed_count = __label_indexed_count
+	dump_program = __label_dump_program
+	find_exact        = __label_find_exact ; direct entry in FINAL_BANK_SYMBOLS
 	namebuffer        = __sympage_name_buffer ; 256-byte shared I/O scratch
 	anon_cursor       = __label_anon_cursor
+	discover          = __label_discover
+	findvalue         = __label_find_value
+	invalidate_file   = __label_invalidate_file
+	; Direct entries in FINAL_BANK_SYMBOLS.
+	queue_edit        = __label_queue_edit
+	begin_edits       = __label_begin_edits
+	end_edits         = __label_end_edits
 	add               = __label_add
 	addanon           = __label_addanon
 	addrmode          = __label_addrmode

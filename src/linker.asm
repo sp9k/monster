@@ -993,9 +993,9 @@ BANKED_SEG "LINKER", FINAL_BANK_LINKER
 @l0:	jsr update_progress
 	ldxy @i
 	CALLMAIN lbl::getsegment		; get segment ID
-	cmp #SEG_UNDEF				; is segment UNDEFINED?
+	bcs @next			; skip source-only records
 	beq @err				; if so, error
-	incw @i
+@next:	incw @i
 	ldxy @i
 	cmpw lbl::num
 	bne @l0
@@ -2894,6 +2894,12 @@ map_question: .byte "generate map? (", $79, "/", $6e, ")", 0
 
 @symloop:
 	jsr update_progress
+
+	; skip source-only labels and unresolved imports in the map
+	ldxy @i
+	CALLMAIN lbl::getsegment
+	bcs @skip
+	beq @skip
 	ldxy #@symbuff
 	stxy r0
 	ldxy @i
@@ -2921,7 +2927,7 @@ map_question: .byte "generate map? (", $79, "/", $6e, ")", 0
 @nextsym:
 	lda #$0d
 	jsr krn::chrout
-	incw @i
+@skip:	incw @i
 	ldxy @i
 	cmpw lbl::num
 	bne @symloop
@@ -3480,14 +3486,14 @@ BANKED_SEG "LINKER_AUX", FINAL_BANK_LINKER_AUX
 	lda #$00
 	sta meta_existing
 	ldxy #@name
-	CALLMAIN lbl::find
+	CALLMAIN lbl::findvalue
 	bcs @define
 	inc meta_existing
 	CALLMAIN lbl::getsegment
 	cmp #SEG_UNDEF
 	jne @conflict
 	ldxy #@name
-	CALLMAIN lbl::find
+	CALLMAIN lbl::findvalue
 	CALLMAIN lbl::addrmode
 	sta meta_mode
 	bne @define

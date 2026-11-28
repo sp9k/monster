@@ -9,8 +9,11 @@
 .include "asm.inc"
 .include "beep.inc"
 .include "breakpoints.inc"
+.include "config.inc"
 .include "debug.inc"
 .include "debuginfo.inc"
+.include "discovery.inc"
+.import __discover_valid
 .include "draw.inc"
 .include "edit.inc"
 .include "errlogconst.inc"
@@ -21,6 +24,7 @@
 .include "key.inc"
 .include "keycodes.inc"
 .include "limits.inc"
+.include "labels.inc"
 .include "log.inc"
 .include "macros.inc"
 .include "memory.inc"
@@ -135,6 +139,7 @@ navpos:              .word 0
 navrow:              .byte 0
 navkey:              .byte 0 ; the key before_key is deciding about
 navdest:             .byte 0 ; buffer after_key must return the editor to
+check_length:    .byte 0 ; maximum source bytes to check for definitions
 livechanged:         .byte 0
 newlinemode:         .byte 0 ; last RETURN insertion, for validation rollback
 .export __errlog_insertmode = insertmode
@@ -742,7 +747,8 @@ getline:
 .proc current_owners
 @ownerid=r4
 @fileid=r5
-	CALLMAIN edit::currentfile
+	lda src::activebuff
+	CALL FINAL_BANK_DEBUG, dbgi::edit_fileid
 	bcc :+
 	lda #$ff
 :	sta @fileid
@@ -1679,7 +1685,6 @@ getline:
 ;  - .C: set if the prefix is invalid
 ;  - .A: error code when .C is set
 .proc check_split
-@result=r0
 	tax			; .A == 0?
 	bne @ok			; if not, don't validate
 
@@ -1697,18 +1702,22 @@ getline:
 	cpy #$00
 	beq @ok			; opening above has no prefix to validate
 
-	pha			; save the character at the split
+	; save the full line and check the text before the split
 	tya
 	pha
+	CALLMAIN text::savebuff	; discovery reads other lines for scope
+	pla
+	tax			; byte length of the temporary prefix
 	lda #$00
-	sta mem::linebuffer,y	; temporarily terminate line at split
-	jsr check_line
-	sta @result
-	pla			; restore .Y
-	tay
-	pla			; restore character at split location
-	sta mem::linebuffer,y
-	lda @result
+	sta mem::linebuffer,x
+	jsr validate_line
+
+	; restore the full line and the result of the check
+	php
+	pha
+	CALLMAIN text::restorebuff
+	pla
+	plp
 	bcc @done
 
 	; keep the prefix error instead of rechecking the unchanged full line
@@ -1809,6 +1818,7 @@ getline:
 ;  - src::activebuff: the buffer being edited
 ;  - src::line: the surviving joined line
 .proc deleted
+	lsr __discover_valid	; the joined line can precede the checkpoint
 @line=r0
 @preserve=r3
 @offset=r2
@@ -1865,6 +1875,7 @@ getline:
 .proc edit_annotations
 @fileid=r5
 @index=zp::util+3	; table index saved before map_edited_line uses .XY
+	CALL FINAL_BANK_SYMBOLS, lbl::queue_edit
 	ldx numerrs
 	beq @breakpoints
 
@@ -2072,8 +2083,10 @@ getline:
 ; IN:
 ;  - src::activebuff: buffer being closed (before buffer IDs compact)
 .proc close_buffer
+	lsr __discover_valid	; buffer numbers may be reused or compacted
 @ownerid=r0
 	jsr __jump_close
+	CALL FINAL_BANK_DEBUG, dbgi::close_source
 	lda #NAV_NONE
 	sta __errlog_navpending
 	sta __errlog_editpending
@@ -2158,7 +2171,22 @@ getline:
 ;  - .C:          set on syntax error
 ;  - livechanged: nonzero if the live error changed
 .proc check_line
+	ldx #MAX_LINE_LEN+1
+	; fall through to validate_line
+.endproc
+
+;*******************************************************************************
+; VALIDATE LINE
+; Checks the displayed text and records an entry if it contains an error
+; IN:
+;   - .X: maximum source bytes to check for definitions
+;   - mem::linebuffer: text to check
+; OUT:
+;   - .A: token type or error
+;   - .C: set on error
+.proc validate_line
 @line=r0
+	stx check_length
 	lda #$00
 	sta __errlog_editpending
 	lda fmt::enable
@@ -2171,7 +2199,9 @@ getline:
 	jsr find_dismissed
 	bcs @check
 
-@skip:	lda #0
+@skip:	lda check_length
+	CALL FINAL_BANK_SYMBOLS, discover::finish_prefix
+	lda #0
 	sta livechanged
 	RETURN_OK
 
@@ -2195,6 +2225,18 @@ getline:
 	ldxy #mem::linebuffer
 	lda #FINAL_BANK_MAIN
 	CALLMAIN asm::tokenize
+	bcs @result
+
+	; check definitions in the part of the line that parsed
+	pha			; keep the token type for formatting
+	lda check_length
+	CALL FINAL_BANK_SYMBOLS, discover::finish_prefix
+	tax
+	pla
+	cpx #$01		; carry set for a discovery error
+	bcc @result
+	txa
+@result:
 	php
 	pha
 	bcs :+
@@ -2286,6 +2328,8 @@ getline:
 	pha
 	lda #$01
 	sta zp::verify
+	lda #MAX_LINE_LEN+1
+	sta check_length
 	jsr check_syntax
 	pla
 	sta zp::verify
@@ -2323,22 +2367,25 @@ getline:
 	tya
 	pha
 
+	CALL FINAL_BANK_SYMBOLS, lbl::begin_edits
+
 	lda #NAV_NONE
 	sta __errlog_navpending
 	lda zp::verify
-	beq @done
-	lda fmt::enable
 	beq @done
 	lda src::activebuff
 	cmp #MAX_SOURCES
 	bcs @done
 	sta navbuffer		; set buffer we're on BEFORE key is handled
 
+	lda fmt::enable
+	beq @edited
 	lda navkey
 	cmp #K_RETURN
 	beq @return		; set navpending to check always (RETURN)
 	cmp #K_FORCE_NEWLINE
 	beq @return		; same as RETURN - always check
+@edited:
 	lda __errlog_editpending
 	beq @done		; don't validate motion from unchanged lines
 	lda #NAV_CHECK_ON_LEAVE
@@ -2376,14 +2423,15 @@ getline:
 ;  - mem::linebuffer: restored to the destination line's text
 ; CLOBBERS:
 ;  - r0-r5, navrow, navdest, livechanged
-.ifdef ultimem
 .proc after_key
 	jsr after_key_impl
+	CALL FINAL_BANK_SYMBOLS, lbl::end_edits
+.ifdef ultimem
 	jmp __undo_key_commit
-.endproc
 .else
-after_key = after_key_impl
+	rts
 .endif
+.endproc
 
 ;*******************************************************************************
 ; AFTER KEY IMPL
@@ -2469,6 +2517,10 @@ after_key = after_key_impl
 
 	CALLMAIN src::get
 	jsr check_line
+	bcc :+
+	CALL FINAL_BANK_SYMBOLS, discover::finish_line
+	sec
+:
 	php			; save the syntax result over the restore
 	lda livechanged
 	beq @restore

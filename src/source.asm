@@ -7,6 +7,7 @@
 ;*******************************************************************************
 
 .include "config.inc"
+.include "discovery.inc"
 .include "undo.inc"
 .include "cursor.inc"
 .include "debug.inc"
@@ -87,6 +88,7 @@ bank_next: .res SOURCE_POOL_SIZE
 next_of = bank_next-FINAL_BANK_SOURCE0
 
 ; offset of the active segment's first byte within its buffer
+.export __src_base = base
 base: .res 3
 
 ;*******************************************************************************
@@ -137,6 +139,22 @@ buffs_cury: .res NUM_BUFFERS	; cursor Y positions for each inactive buffer
 .export banks
 banks:      .res NUM_BUFFERS	; the corresponding bank for each buffer
 flags:      .res NUM_BUFFERS	; flags for each source buffer
+.export __src_file_cache_tag
+__src_file_cache_tag: .byte $00
+
+.ifdef vic20
+.segment "SHAREBSS2"
+.else
+.segment "BSS_NOINIT"
+.endif
+.export __discover_valid, __discover_next_line, __discover_pending
+.export __discover_partial
+.export __discover_context
+__discover_context = flags
+__discover_partial: .byte $00
+__discover_pending: .byte $00
+__discover_valid: .byte $00
+__discover_next_line: .word $0000
 
 .CODE
 ;*******************************************************************************
@@ -149,18 +167,19 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 .endif
 	jsr jumps::reset
 	lda #$00
-	sta numsrcs
 	sta sp
-	sta line
-	sta line+1
-	sta lines
-	sta lines+1
+	sta __discover_valid
+	sta __discover_pending
+	ldx #$03		; clear current line and total line count
+:	sta line,x
+	dex
+	bpl :-
 	sta zp::srcx
 
 	; clear the active bank and all per-buffer state
 	.assert (flags+NUM_BUFFERS)-bank = (NUM_BUFFERS*4)+1, error, "bank/buffs_curx/buffs_cury/banks/flags must be contiguous"
-	ldx #(NUM_BUFFERS*4)+1
-:	sta bank-1,x
+	ldx #(__src_file_cache_tag+1-numsrcs)
+:	sta numsrcs-1,x
 	dex
 	bne :-
 
@@ -850,7 +869,7 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 	tay				; save buffer id
 
 	; set name to 0 (unnamed)
-	jsr times_16
+	jsr mutate_name_slot
 	lda #$00
 	sta names,x
 
@@ -974,7 +993,20 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 ;  - .Z: clear if the buffer has changed since last flagged clean
 .export __src_isdirty
 .proc __src_isdirty
-	ldy activesrc
+	lda activesrc
+	; fall through to __src_getflags
+.endproc
+
+;*******************************************************************************
+; GET_FLAGS
+; Returns the flags for the requested buffer
+; IN:
+;  - .A: the buffer to get flags for
+; OUT:
+;  - .A: the flags for the active buffer
+.export __src_getflags
+.proc __src_getflags
+	tay
 	lda flags,y
 	and #FLAG_DIRTY
 	rts
@@ -999,20 +1031,6 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 .endproc
 
 ;*******************************************************************************
-; GET_FLAGS
-; Returns the flags for the requested buffer
-; IN:
-;  - .A: the buffer to get flags for
-; OUT:
-;  - .A: the flags for the active buffer
-.export __src_getflags
-.proc __src_getflags
-	tay
-	lda flags,y
-	rts
-.endproc
-
-;*******************************************************************************
 ; SET_FLAGS
 ; Sets the flags for the active source buffer
 ; IN:
@@ -1022,8 +1040,12 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 .ifdef ultimem
 	jsr undo::saved
 .endif
-	ldy activesrc
-	sta flags,y
+
+	; replace the dirty bit and keep the buffer's scan flags
+	ldx activesrc
+	lsr flags,x
+	lsr			; carry holds the public dirty bit
+	rol flags,x
 	rts
 .endproc
 
@@ -1096,7 +1118,7 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 	cpx numsrcs
 	bcc @l1
 	; copy the names down
-	jsr active_times_16	; .X=activesrc * 16
+	jsr mutate_name_slot	; .X=activesrc * 16
 
 	pla
 	sta @cnt
@@ -1149,6 +1171,11 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 	rts
 .endproc
 
+.pushseg
+.if .defined(c64) .and .defined(CART)
+.segment "EDITMAIN"
+.endif
+
 ;*******************************************************************************
 ; NAME
 ; Sets the name for the active buffer
@@ -1162,17 +1189,21 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 @name=zp::str0
 	jsr __src_check_name
 	bcs @done
-	jsr active_times_16	; .X=activesrc * 16
+	jsr mutate_name_slot	; .X=activesrc * 16
 
 	ldy #$00
 @l0:	lda (@name),y
 	sta names,x
-	beq @done
+	beq @renamed
 	inx
 	iny
 	bne @l0
+@renamed:
+	CALL FINAL_BANK_MACROS, discover::renamed
 @done:	rts
 .endproc
+
+.popseg
 
 ;*******************************************************************************
 ; PUSHP
@@ -1331,8 +1362,8 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 .proc __src_backspace
 	jsr __src_start
 	beq @skip
-	jsr __src_mark_dirty
 	jsr __src_atcursor
+	jsr __src_mark_dirty
 .ifdef ultimem
 	jsr undo::backspace
 .endif
@@ -1410,8 +1441,8 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 :	pha
 	incw poststartzp
 	jsr normalize
-	jsr __src_mark_dirty
 	pla			; restore deleted char
+	jsr __src_mark_dirty
 	clc
 	rts
 
@@ -2038,17 +2069,26 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 
 ;*******************************************************************************
 ; MARK DIRTY
-; Marks the given buffer as "dirty" by setting its appropriate flag.
+; Marks the active buffer dirty and queues its edited definition locations.
 ; IN:
-;  - .A: the buffer ID to flag as DIRTY
+;  - .A: character inserted or deleted
+; OUT:
+;  - .A: preserved
 .export __src_mark_dirty
 .proc __src_mark_dirty
-	lda #errlog::NAV_NONE
-	sta errlog::navpending
+	pha
+	jsr discover::edited
+
+	; mark the line for checking and clear the pending navigation
 	lda #FLAG_DIRTY
 	sta errlog::editpending
+	lsr
+	sta errlog::navpending
 	ldx activesrc
+	lda flags,x
+	ora #FLAG_DIRTY
 	sta flags,x
+	pla
 	rts
 .endproc
 
@@ -2071,14 +2111,17 @@ flags:      .res NUM_BUFFERS	; flags for each source buffer
 .endproc
 
 ;*******************************************************************************
-; ACTIVE TIMES 16
-; Multiplies the active source id by 16
+; MUTATE NAME SLOT
+; Invalidates the cached file ID and locates the active buffer name.
 ; OUT:
 ;   - .A: activesrc * 16
 ;   - .X: activesrc * 16
 .pushseg
 .RODATA
-.proc active_times_16
+.proc mutate_name_slot
+	ldx #$00
+	stx __src_file_cache_tag
+	stx __discover_valid
 	lda activesrc
 	; fall through to times_16
 .endproc

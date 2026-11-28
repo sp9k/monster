@@ -55,7 +55,7 @@
 .import __src_replace
 .import __src_right
 .import __src_right_rep
-.import __src_rewind
+.import __src_rewind, __src_readspan
 .import __src_readline
 .import __src_readline_cont
 .import __src_save
@@ -127,6 +127,7 @@ GAPSIZE = $100	; size of gap in gap buffer
 	pushp            = __src_pushp
 	prev             = __src_prev
 	open_gap         = __src_open_gap
+	readspan         = __src_readspan
 	rewind           = __src_rewind
 	readline         = __src_readline
 	readline_cont    = __src_readline_cont

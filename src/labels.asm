@@ -39,7 +39,8 @@
 ; 7 NAME
 ;   word offset into name pool        (2 bytes)
 ; 9 FILE
-;   id of file containing label       (1 byte)
+;   bits 0-6: id of file containing label
+;   bit 7: assembled value available (clear for source-only discovery)
 ; 10 LINE
 ;   line number of label definition   (2 bytes)
 ;*******************************************************************************
@@ -74,8 +75,10 @@ LIST_NEXT   = 2
 .import __asm_do_label
 .include "codes.inc"
 .include "debuginfo.inc"
+.import __discover_reset
 .include "config.inc"
 .include "errors.inc"
+.include "key.inc"
 .include "keycodes.inc"
 .include "expr.inc"
 .include "fp.inc"
@@ -88,6 +91,7 @@ LIST_NEXT   = 2
 .include "target.inc"
 .include "string.inc"
 .include "symbolpages.inc"
+.include "working.inc"
 .include "zeropage.inc"
 
 .macpack longbranch
@@ -111,6 +115,10 @@ temp    = zp::labels+$14	; temporary scratchpad
 
 ;*******************************************************************************
 ; CONSTANTS
+ADD_NEW        = $00
+ADD_REPLACE    = $01
+ADD_DISCOVERED = $02
+
 SCOPE_LEN  = 17		; legacy @-label/macro anchor (name + terminator)
 
 ; NOTE: BE CAREFUL CHANGING THIS
@@ -189,15 +197,30 @@ __label_set_addr:          LBLJUMP setaddr
 __label_dump:              LBLJUMP dump
 __label_load:              LBLJUMP load
 __label_id_by_alpha_index: LBLJUMP id_by_alpha_index
+.ifdef c64
+BANKED_CODE "EDITMAIN", FINAL_BANK_MAIN
+.endif
 __label_get_line:          LBLJUMP get_file_and_line
 .export __label_remap_files
 __label_remap_files:       LBLJUMP remap_files
+
+.ifdef c64
+BANKED_CODE "EDITMAIN", FINAL_BANK_MAIN
+.else
+.CODE
+.endif
+BANK_TABLE label_state_table, FINAL_BANK_SYMBOLS, "LABELS"
+.export __label_discover, __label_find_value, __label_invalidate_file
+__label_discover:          BANK_ENTRY label_state_table, "LABELS", discover
+__label_find_value:        BANK_ENTRY label_state_table, "LABELS", find_value
+__label_invalidate_file:   BANK_ENTRY label_state_table, "LABELS", invalidate_file
 
 ;*******************************************************************************
 ; paged address spaces
 labels      = $0010
 label_nodes = $0004
 .assert MAX_LABELS = 4096, error, "paged indexes require 4096 symbols"
+.assert MAX_FILES <= $80, error, "file IDs must fit below assembled bit"
 
 label_addresses_sorted     = $2000
 label_addresses_sorted_ids = label_addresses_sorted + MAX_LABELS*2
@@ -211,13 +234,37 @@ label_names_sorted_ids     = label_names_sorted + MAX_LABELS*2
 label_buckets: .res NUM_BUCKETS*2
 scopes: .res SCOPE_LEN*MAX_SCOPES
 MAX_NAMESPACES = $10
-namespace_path:    .res $100
+namespace_path:    .res MAX_LABEL_LEN+1
 namespace_ends:    .res MAX_NAMESPACES
 namespace_kinds:   .res MAX_NAMESPACES
 namespace_anchors: .res MAX_NAMESPACES
+located_lo:    .res MAX_FILES
+located_hi:    .res MAX_FILES
 .export anon_addrs
 anon_addrs: .res MAX_ANON*2
 .assert * <= $4000, error, "symbol metadata must fit below the paging window"
+
+.ifdef c64
+.segment "DISCOVERY_VARS"
+.endif
+; One mutable range feeds the per-file queues in SYM_NODES. Each file owns
+; its head and tail. Finished prefixes go back to the shared free list.
+EDIT_BATCH_SIZE = $08
+BUSY_RECORDS = $10	; show status for longer foreground symbol walks
+edit_depth:       .byte $00
+edit_file:        .byte $00
+edit_prefix:      .word $0000
+edit_end:         .word $0000
+edit_delta:       .word $0000
+edit_free:        .byte $00     ; recycled slot, negative if unused, $00 if full
+edit_jobs:        .byte $00
+; Preserve these four contiguous bytes when settling a different file.
+work_file:        .byte $00
+work_cursor:      .word $0000   ; next symbol ID in the descending file list
+work_stop:        .byte $00     ; last slot in the batch, $00 between batches
+edit_ready:       .res MAX_FILES/8
+edit_slot_id:     .byte $00     ; reserved for the mutable range in edit_file
+char_cache:       .res 3        ; file and line of the last character edit
 
 ;*******************************************************************************
 ; VARS (shared RAM)
@@ -235,7 +282,22 @@ __label_anon_cursor: .word 0	; next source-order anonymous label in object pass 
 scopesp:   .byte 0		; offset of next free scope (0 = no scope)
 name_full: .byte 0		; all 128 KiB of name storage allocated
 name_top:  .word 0		; word offset of the next free name-pool entry
+indexes_dirty: .byte $00
 labelvars_size=*-labelvars
+
+.pushseg
+.ifdef vic20
+.segment "SHAREBSS2"
+.endif
+.export __label_indexed_count
+__label_indexed_count: .word $0000
+.ifdef vic20
+.segment "LABEL_BSS"
+.endif
+dump_resolved: .byte $00	; omit unresolved symbols from program output
+free_head: .word $0000		; first reusable ID, $ffff for an empty list
+retired: .byte $00		; a source-only definition lost its location
+.popseg
 
 ; Lexical scope state and lookup scratch are visible from every code bank.
 .ifdef vic20
@@ -259,18 +321,107 @@ search_depth:     .byte $00
 search_parents:   .byte $00
 namespace_vars_size = *-namespace_vars
 
+.ifdef c64
+.segment "DISCOVERY_VARS"
+.endif
+zero_id:    .word $0000    ; assembled integer at address zero, if any
+value_only: .byte $00      ; select assembled values during scoped lookup
+
 BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 ;*******************************************************************************
-; CANONICAL NAME
-; Reads a symbol token into "name_chars" and identifies absolute dotted names.
+; DISCOVERY LOAD / STORE
+; Accesses a per-file counter in mapped VIC RAM or the C64 symbol REU bank.
+; IN:
+;   - .X: file ID
+;   - .A: byte to store (STORE only)
+; OUT:
+;   - .A: loaded or stored byte
+;   - .C: preserved
+.macro DISCOVERY_LOAD table
+.ifdef c64
+	.if .xmatch(table, located_lo)
+	jsr load_count::lo
+	.else
+	jsr load_count::hi
+	.endif
+.else
+	lda table,x
+.endif
+.endmacro
+
+.macro DISCOVERY_STORE table
+.ifdef c64
+	.if .xmatch(table, located_lo)
+	jsr store_count::lo
+	.else
+	jsr store_count::hi
+	.endif
+.else
+	sta table,x
+.endif
+.endmacro
+
+.ifdef c64
+;*******************************************************************************
+; LOAD COUNT LO / HI
+; Reads a byte of the per-file location count from the symbol REU bank.
+; IN:
+;   - .X: source file ID
+; OUT:
+;   - .A: count byte
+;   - .C: preserved
+.proc load_count
+lo:	ldy #<located_lo
+	sty temp
+	ldy #>located_lo
+	jmp count
+hi:	ldy #<located_hi
+	sty temp
+	ldy #>located_hi
+count:	sty temp+1
+	txa
+	tay
+	LOADB_Y temp
+	rts
+.endproc
+
+;*******************************************************************************
+; STORE COUNT LO / HI
+; Writes a byte of the per-file location count to the symbol REU bank.
+; IN:
+;   - .X: source file ID
+;   - .A: count byte
+; OUT:
+;   - .C: preserved
+.proc store_count
+lo:	ldy #<located_lo
+	sty temp
+	ldy #>located_lo
+	jmp count
+hi:	ldy #<located_hi
+	sty temp
+	ldy #>located_hi
+count:	sty temp+1
+	pha
+	txa
+	tay
+	pla
+	STOREB_Y temp
+	rts
+.endproc
+.endif
+
+;*******************************************************************************
+; READ NAME TOKEN
+; Copies the symbol name and checks whether it contains a dot.
 ; IN:
 ;   - .XY: source name
 ; OUT:
-;   - .XY: canonical token in sympage::scope_buffer
+;   - .XY: symbol name in sympage::scope_buffer
 ;   - .C:  set on error
 ;   - .A:  error code  (if error occurred)
-.proc canonical_name
+.proc read_name_token
 @src = temp
 	stxy @src
 	ldy #$00
@@ -314,10 +465,10 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 ;*******************************************************************************
 ; PREFIX NAME
-; Prepends a lexical path to the canonical token, checking the full name length.
+; Adds the scope prefix and checks the length of the full name.
 ; IN:
 ;   - .A: number of namespace_path bytes to prepend
-;   - name_len: canonical token length
+;   - name_len: length of the name before adding the prefix
 ; OUT:
 ;   - .XY: qualified token in sympage::scope_buffer
 ;   - .C:  set on error
@@ -327,6 +478,8 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	sta search_len
 	clc
 	adc name_len
+	bcs @long
+	cmp #MAX_LABEL_LEN+1
 	bcs @long
 	tax
 	ldy name_len
@@ -377,13 +530,15 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	sta search_parents
 	lda #$00
 	sta search_len
-	jsr canonical_name
+	jsr read_name_token
 	bcs @ret
 	lda name_qualified
 	beq @relative
 	lda #$00
 	sta search_parents
-	beq @prefix
+	ldxy #sympage::scope_buffer
+	clc
+	rts
 @relative:
 	lda namespace_len
 @prefix:
@@ -405,7 +560,22 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - .XY: symbol ID on success
 ;   - .C:  set and .A = error code if no matching symbol exists
 .proc find
+	lda #$00
+	; fall through to lookup
+.endproc
+
+;*******************************************************************************
+; LOOKUP
+; Searches the current namespace and its parents for a matching symbol.
+; IN:
+;   - .A: nonzero to require an assembled value
+;   - .XY: source name
+; OUT:
+;   - .XY: matching symbol ID on success
+;   - .C: set on error
+.proc lookup
 @path = temp
+	sta value_only
 	jsr definition_name
 	bcc @ready
 	cmp #ERR_LABEL_TOO_LONG
@@ -422,8 +592,22 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 @ready: lda namespace_depth
 	sta search_depth
+
+	; look for the name in this scope and check whether it has a value
 @try:	jsr find_exact
-	bcc @ret
+	bcs @fallback
+	lda value_only
+	beq @ret
+	sty temp		; preserve the high byte of the symbol ID
+	ldy #LABEL_FILE
+	PAGE_LOAD label, SYM_RECORDS
+	cmp #LABEL_ASSEMBLED
+	ldy temp
+	bcc @fallback
+	clc
+	rts
+
+@fallback:
 	lda search_parents
 	beq @missing
 	lda search_len
@@ -440,6 +624,8 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	bne @strip
 
 @parent:
+	ldx search_depth
+	beq @too_long		; even the unqualified name was too long
 	dec search_depth
 	ldxy #namespace_ends
 	stxy @path
@@ -451,6 +637,8 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 @ret:	rts
 @missing:
 	RETURN_ERR ERR_LABEL_UNDEFINED
+@too_long:
+	lda #ERR_LABEL_TOO_LONG
 @error:	sec
 	rts
 .endproc
@@ -580,6 +768,9 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	clc
 	adc name_len
 	jcs @long
+	cmp #MAX_LABEL_LEN+1
+	jcs @long
+	clc
 	adc #$01
 	jcs @long
 	sta namespace_newlen
@@ -590,7 +781,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	jcs @ret
 	; Label lookup uses the shared name buffer; reconstruct the scope token.
 	ldxy zp::line
-	jsr canonical_name
+	jsr read_name_token
 	jcs @ret
 
 @openpath:
@@ -846,6 +1037,15 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	clc
 	adc @prefix
 	bcs @long
+	sta @prefix
+	ldy #$00
+	lda (@lbl),y
+	cmp #'.'		; linker filenames are outside the source-name limit
+	beq @copychars
+	lda @prefix
+	cmp #MAX_LABEL_LEN+1
+	bcs @long
+@copychars:
 	ldy #0
 @chars:	cpy @len
 	beq @done
@@ -867,9 +1067,44 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; CLR
 ; Removes all labels effectively resetting the label state
 .proc clr
-@map=r0
+	jsr clear_edits
 	jsr __label_namespace_reset
 	CALL FINAL_BANK_EXPR, expr::fconst_clr
+	ldx #MAX_FILES-1
+	lda #$00
+@files:	DISCOVERY_STORE located_lo
+	DISCOVERY_STORE located_hi
+	dex
+	bpl @files
+	jsr clear_file_heads
+	jsr clear_buckets
+	ldx #labelvars_size
+:	sta labelvars-1,x
+	dex
+	bne :-
+
+	; default to unavailable until assembly/object loading sets a location
+	sta zp::label_fileid
+	sta zp::label_lineno
+	sta zp::label_lineno+1
+	sta __label_indexed_count
+	sta __label_indexed_count+1
+	sta retired
+
+	; init list free pointer to base of the node data array
+	ldxy #label_nodes
+	stxy listtop
+	lda #$ff
+	sta free_head
+	sta free_head+1
+	JUMP FINAL_BANK_DEBUG, __discover_reset
+.endproc
+
+;*******************************************************************************
+; CLEAR BUCKETS
+; Empties all symbol hash chains
+.proc clear_buckets
+@map = r0
 	; clear the hash map (linked lists of LABEL nodes)
 	ldxy #label_buckets
 	stxy @map
@@ -883,21 +1118,6 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	inc @map+1
 	dex
 	bne :-
-
-	ldx #labelvars_size
-:	sta labelvars-1,x
-	dex
-	bne :-
-
-	; default to unavailable until assembly/object loading sets a location
-	sta zp::label_fileid
-	sta zp::label_lineno
-	sta zp::label_lineno+1
-
-	; init list free pointer to base of the node data array
-	ldxy #label_nodes
-	stxy listtop
-
 	rts
 .endproc
 
@@ -909,6 +1129,8 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; OUT:
 ;  - .C:  set if label is not found
 ;  - .XY: the id of the label (if found)
+__label_find_exact = find_exact
+.export __label_find_exact
 .proc find_exact
 @label = temp
 	stxy @label		; save name to look for
@@ -964,20 +1186,37 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - zp::label_mode:      new value for label's MODE
 .proc setaddr
 	jsr loadlabel
-
-	; fall through to set_addr
+	; fall through to write_addr
 .endproc
 
 ;*******************************************************************************
-; SET ADDR
-; Updates address related fields (FLAGS, ADDR) and indices with the new value
-; for the label that is already loaded (via "loadlabel")
+; WRITE ADDR
+; Records the assembled value and marks the sorted indexes for rebuilding.
 ; IN:
-;   - zp::label_value:     value to set the symbol's address to
-;   - zp::label_segmentid: new value for label's SEGMENT ID
-;   - zp::label_mode:      new value for label's MODE
-.proc set_addr
-@addr_index = temp
+;   - id: symbol ID
+;   - zp::label_value: new address
+;   - zp::label_segmentid: segment
+;   - zp::label_mode: addressing mode
+.proc write_addr
+	lda file_id
+	ora #LABEL_ASSEMBLED
+	sta file_id
+	ldy #LABEL_FILE
+	PAGE_STORE label, SYM_RECORDS
+	; fall through to store_value
+.endproc
+
+;*******************************************************************************
+; STORE VALUE
+; Stores the value, segment and addressing mode and marks the indexes dirty.
+; IN:
+;   - label: record offset
+;   - zp::label_value: value to store
+;   - zp::label_segmentid: segment ID
+;   - zp::label_mode: addressing mode
+; OUT:
+;   - .C: clear
+.proc store_value
 	; overwrite the current MODE and SEGMENT
 	; FLAGS = (SEG << 1) | MODE
 	ldy #LABEL_FLAGS
@@ -994,52 +1233,9 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	lda zp::label_value+1
 	PAGE_STORE label, SYM_RECORDS
 
-	; get location of label address in the sorted index
-	lda id
-	asl
-	sta @addr_index
-	lda id+1
-	rol
-	sta @addr_index+1
-	lda @addr_index
-	;clc
-	adc #<label_addresses_sorted
-	sta @addr_index
-	lda @addr_index+1
-	adc #>label_addresses_sorted
-	sta @addr_index+1
-
-	; overwrite the index's value for the label
-	ldy #$00
-	lda zp::label_value
-	PAGE_STORE @addr_index, SYM_INDEXES
-	iny
-	lda zp::label_value+1
-	PAGE_STORE @addr_index, SYM_INDEXES
-
-	; get location of label id in sorted index
-	lda id
-	asl
-	sta @addr_index
-	lda id+1
-	rol
-	sta @addr_index+1
-	lda @addr_index
-	;clc
-	adc #<label_addresses_sorted_ids
-	sta @addr_index
-	lda @addr_index+1
-	adc #>label_addresses_sorted_ids
-	sta @addr_index+1
-
-	; write ID to label_addresses_sorted_ids
-	lda id
-	ldy #$00
-	PAGE_STORE @addr_index, SYM_INDEXES
-	lda id+1
-	iny
-	PAGE_STORE @addr_index, SYM_INDEXES
-
+	; rebuild sorted keys on the next indexed read
+	lda #$01
+	sta indexes_dirty
 	RETURN_OK
 .endproc
 
@@ -1052,7 +1248,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; OUT:
 ;  - .C: set on error or clear if the label was successfully added
 .proc set
-	lda #$01
+	lda #ADD_REPLACE
 	skw
 
 	; fallthrough to ADD
@@ -1067,7 +1263,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; OUT:
 ;  - .C: set on error or clear if the label was successfully added
 .proc add
-	lda #$00
+	lda #ADD_NEW
 
 	; fallthrough to ADDLABEL
 .endproc
@@ -1076,6 +1272,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; ADDLABEL
 ; Adds a label to the internal label state.
 ; IN:
+;  - .A:              ADD_NEW, ADD_REPLACE, or ADD_DISCOVERED
 ;  - .XY:             the name of the label to add
 ;  - zp::label_value: the value to assign to the given label name
 ;  - zp::label_mode:  the "mode" of the label to add (0=ZP, 1=ABS)
@@ -1084,32 +1281,68 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;  - .C:  set on error or clear if the label was successfully added
 .proc addlabel
 @name   = r6
-@allow_overwrite=r9
-	sta @allow_overwrite	; set overwrite flag (SET) or clear (ADD)
+@operation = r9
+	sta @operation
 
 	; make sure the name is valid
 	stxy @name
 	jsr is_valid
 	bcs @ret		; return err
+	lda sympage::scope_buffer
+	cmp #'.'		; linker-generated local name
+	beq @length_ok
+	lda name_len
+	cmp #MAX_LABEL_LEN+1
+	bcc @length_ok
+	RETURN_ERR ERR_LABEL_TOO_LONG
+@length_ok:
 
 	; Definitions are checked in their own scope, without parent lookup.
 	ldxy @name
+	lda @operation
+	cmp #ADD_DISCOVERED
+	bne @scoped
+	jsr read_name_token	; discovery supplies an already-qualified name
+	jmp @lookup
+@scoped:
 	jsr definition_name
+@lookup:
 	bcs @ret
 	stxy @name
 	jsr find_exact
-	stxy id
 	bcs @insert		; label doesn't exist -> continue to add it
 
-	; label exists, if we are in SET mode overwrite, else return with error
-	lda @allow_overwrite
+	; read the matched record after applying earlier edits to its destination
+	lda zp::label_fileid
+	jsr settle_file
+	jsr read_label
+	lda @operation
+	cmp #ADD_DISCOVERED
+	beq @discovered
+	lda file_id
+	bpl @overwrite		; assembly upgrades a discovered definition
+	lda @operation
 	bne @overwrite
 	RETURN_ERR ERR_LABEL_ALREADY_DEFINED
 
 ;------------------------------------------------------------------------------
+@discovered:
+	lda file_id
+	bpl @replace
+	lda lineno
+	ora lineno+1
+	bne @existing		; keep a live assembled definition
+@replace:
+	; repeated loads refresh source-only metadata without assigning a value
+	jsr set_location
+@existing:
+	ldxy id
+	clc
+	rts
+
+;------------------------------------------------------------------------------
 @overwrite:
-	; label exists, overwrite its old value
-	jsr setaddr		; set the new value for the label
+	jsr write_addr
 	jsr set_location		; an export replaces its import placeholder
 	ldxy id
 	clc			; ok
@@ -1117,19 +1350,12 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 ;------------------------------------------------------------------------------
 @insert:
-	; check if there's room for another label
-	ldxy __label_num
-	cmpw #MAX_LABELS
-	bcc :+
-	;sec
-	lda #ERR_TOO_MANY_LABELS
-	rts
-
-:
-;------------------------------------------------------------------------------
-@cont:	; load the pointers for the label we are creating
-	ldxy __label_num
+	jsr reserve_record
+	bcs @ret
+	stxy temp+2
 	jsr loadlabel
+	ldxy temp+2
+	stxy id
 
 	; write the symbol's data to the label structure
 	; 1. write the hash value for the symbol
@@ -1144,36 +1370,275 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 	; 2. write the ID for the label (current number of labels)
 	ldy #LABEL_ID
-	lda __label_num
-	sta id
+	lda id
 	PAGE_STORE label, SYM_RECORDS		; store LSB of label's id
 	iny
-	lda __label_num+1
-	sta id+1
+	lda id+1
 	PAGE_STORE label, SYM_RECORDS		; store MSB of label's id
 
 	; 3. set NAME for the label (string) and NAME field (pointer to it)
 	ldxy @name
 	stxy r0			; r0  = label name to set
 	jsr set_name		; set name pointer + string
-	bcs @ret		; packed name pool exhausted
 
-	; 4. write all ADDR related fields (FLAGS, ADDR)
-	jsr set_addr
+	; initialize the value fields before writing the file ID
+	lda #$00
+	sta lineno
+	sta lineno+1
+	lda @operation
+	cmp #ADD_DISCOVERED
+	bne @assembled
+	lda #$00
+	sta zp::label_value
+	sta zp::label_value+1
+	sta zp::label_mode
+	sta zp::label_segmentid
+	beq @value
+@assembled:
+	lda #LABEL_ASSEMBLED
+@value:	sta file_id
+	jsr store_value
 
 	; 5. write the FILE and LINE number for the label
-	jsr set_location
+	jsr new_record_location
 
 	; 6. append pointer to the node we just built to its bucket's list
 	ldxy hash
 	jsr getlist		; load relevant list from the label's hash
 	jsr listappend		; append node to that list
 
-	incw __label_num	; success, increment symbol count
+	; extend the symbol table only when the ID is new
+	ldxy id
+	cmpw __label_num
+	bne @done
+	incw __label_num
 
 ;------------------------------------------------------------------------------
 @done:	ldxy id
 	RETURN_OK
+.endproc
+
+;*******************************************************************************
+; LIVE RECORD
+; Tests whether a loaded symbol has an assembled value or a source location
+; IN:
+;   - file_id: file and assembled flag
+;   - lineno: definition line
+; OUT:
+;   - .Z: set for an unused or retired record
+.proc live_record
+	lda file_id
+	bmi @done
+	lda lineno
+	ora lineno+1
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; RESERVE RECORD
+; Reserves room for a symbol name and selects a new or recycled ID for it.
+; IN:
+;   - r6:               terminated name for the symbol
+;   - zp::label_fileid: destination file
+; OUT:
+;   - .XY: available record ID on success
+;   - .A:  error code on failure
+;   - .C:  set on failure
+.proc reserve_record
+@name = r6
+	lda zp::label_fileid
+	cmp edit_file
+	bne :+
+	jsr enqueue_edit
+:	jsr reset_edit_cache
+	jsr @space
+	bcc @select
+
+	; apply queued edits and reclaim unused records if the table is full
+	pha
+	jsr flush_edits
+	lda retired
+	beq @full
+	pla
+	CALL FINAL_BANK_DEBUG, working::show
+	jsr collect_records
+	CALL FINAL_BANK_DEBUG, working::hide
+	jsr @space
+	bcs @done
+
+	; take the next free ID or append a record
+@select:
+	ldxy free_head
+	tya
+	bmi @append
+	lda zp::label_fileid
+	jsr settle_file
+	ldxy free_head
+	jsr loadlabel
+	ldxy addr
+	stxy free_head
+	ldxy id
+	RETURN_OK
+
+@append:
+	ldxy __label_num
+	clc
+@done:	rts
+@full:	pla
+	sec
+	rts
+
+@space:	lda free_head+1
+	bpl @names
+	ldxy __label_num
+	cmpw #MAX_LABELS
+	bcc @names
+	RETURN_ERR ERR_TOO_MANY_LABELS
+@names:	lda name_full
+	bne @oom
+	lda name_top+1
+	cmp #$ff
+	bne @room
+	ldy #$00
+@size:	lda (@name),y
+	beq @check
+	iny
+	bne @size
+@oom:	RETURN_ERR ERR_OOM
+@check:	jmp check_name_space
+@room:	RETURN_OK
+.endproc
+
+;*******************************************************************************
+; COLLECT RECORDS
+; Rebuilds the file and hash lists and packs the names still in use
+; IN:
+;   - __label_num: physical record count
+;   - name_top: end of allocated names in words
+; OUT:
+;   - __label_num: record count through the last live ID
+;   - free_head: list of reusable IDs linked through their value fields
+;   - name_top: first free name word
+.proc collect_records
+@scratch = r0
+@slot = r4
+@end = r6
+@read = r8
+@length = rb
+	ldx #$0f
+@save:	lda @scratch,x
+	pha
+	dex
+	bpl @save
+
+	; reset the file lists, hash buckets and free list
+	jsr clear_file_heads
+	jsr clear_buckets
+	ldxy #label_nodes
+	stxy listtop
+	ldxy #$ffff
+	stxy free_head
+	; discard the retired suffix without allocating free-list nodes for it
+@trim:	ldxy __label_num
+	cmpw #$0000
+	beq @start
+	sub16 #$01
+	stxy @slot
+	jsr loadlabel
+	jsr live_record
+	bne @start
+	ldxy @slot
+	stxy __label_num
+	jmp @trim
+
+	; rebuild the file and hash links for each live symbol
+@start:	ldxy #$0000
+	stxy @slot
+@record:
+	ldxy @slot
+	cmpw __label_num
+	beq @names
+	jsr loadlabel
+	jsr live_record
+	beq @free
+	jsr link_file
+	ldxy hash
+	jsr getlist
+	jsr listappend
+	jmp @next
+
+	; link the empty record to the previous free record
+@free:	ldy #LABEL_ADDR
+	lda free_head
+	PAGE_STORE label, SYM_RECORDS
+	iny
+	lda free_head+1
+	PAGE_STORE label, SYM_RECORDS
+	ldxy @slot
+	stxy free_head
+@next:	incw @slot
+	jmp @record
+
+	; start reading and writing names at the front of the pool
+@names:	ldxy name_top
+	stxy @end
+	ldxy #$0000
+	stxy @read
+	stxy name_top
+	lda name_full
+	stx name_full
+	ora @end
+	ora @end+1
+	beq @finished
+	lda __label_num
+	ora __label_num+1
+	beq @finished
+@name:	ldy #$00
+@read_name:
+	PAGE_LOAD @read, SYM_NAMES
+	sta sympage::name_buffer,y
+	beq @find
+	iny
+	bne @read_name
+@find:	sty @length
+	ldxy #sympage::name_buffer
+	jsr find_exact
+	bcs @advance
+
+	; only the currently owned allocation moves when a spelling recurs
+	jsr read_label
+	ldxy name
+	cmpw @read
+	bne @advance
+	ldxy #sympage::name_buffer
+	stxy @scratch
+	jsr set_name
+
+	; advance past the old name, rounded up to the next word
+@advance:
+	lda @length
+	lsr
+	sec
+	adc @read
+	sta @read
+	bcc :+
+	inc @read+1
+:	ldxy @read
+	cmpw @end
+	bne @name
+@finished:
+	lda #$01
+	sta indexes_dirty
+	lsr
+	sta retired
+	ldx #$00
+@restore:
+	pla
+	sta @scratch,x
+	inx
+	cpx #$10
+	bcc @restore
+	rts
 .endproc
 
 ;*******************************************************************************
@@ -1584,16 +2049,28 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; IN:
 ;  - .XY: the label ID to get the segment for
 ; OUT:
-;  - .A: the segment ID for the label
+;   - .A: segment ID, or zero if unresolved
+;   - .C: set for a discovery without a value
+;   - .Z: set for an unresolved segment
 .proc get_segment
 	; load the symbol and mask the segment-id bits (1-7)
 	jsr loadlabel
+	bit file_id
+	bpl @unknown
 	lda flags
+	cmp #$fe
+	bcc @segment
+	lda #SEG_ABS
+	clc
+	rts
+@segment:
 	lsr
-	cmp #$7f		; are all bits set?
-	bne :+
-	lda #SEG_ABS		; if segment id is $7f, pad to SEG_ABS ($ff)
-:	rts
+	clc
+	rts
+@unknown:
+	lda #$00
+	sec
+	rts
 .endproc
 
 ;*******************************************************************************
@@ -1639,7 +2116,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;  - .C:  is set if no label was found, clear if it was
 ;  - .A:  the size (address mode) of the label
 .proc address
-	jsr find		; get the id in .XY
+	jsr find_value		; resolve the nearest assembled definition
 	bcc address_by_id	; if found, get the address for the id
 	rts			; not found; return with .C set
 .endproc
@@ -1655,6 +2132,10 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;  - .A:  the size (address mode) of the label (0=ZP, 1=ABS)
 .proc address_by_id
 	jsr getaddr		; get address
+	bcc :+
+	lda #$ff		; unavailable value for the symbol viewer
+	rts
+:
 	lda flags
 	and #$01		; mask MODE bit
 	rts
@@ -1662,36 +2143,17 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 ;*******************************************************************************
 ; SET NAME
-; Allocates a packed name and stores its word offset in the label record and
-; name index. Initializes the parallel name-index ID entry as well.
+; Copies the name to the pool and stores its offset in the symbol record
 ; IN:
 ;   - label:    byte offset of the new record in SYM_RECORDS
-;   - id:       ID of the new label
-;   - r0:       CPU address of the name string
+;   - r0:       zero-terminated symbol name
 ;   - name_top: word offset of the next free name-pool entry
 ; OUT:
 ;   - name_top: advanced past the terminated name, rounded up to a word
-;   - .C: set if the input is unterminated or the name pool is full
 .proc set_name
 @name = r0
 @dest = r2
-@idx = temp+2
-	; check the complete name before writing any bytes to the pool
-	ldy #$00
-@length:
-	lda (@name),y
-	jsr isseparator
-	beq @reserve
-	iny
-	bne @length
-	RETURN_ERR ERR_LABEL_TOO_LONG
-
-@reserve:
-	jsr check_name_space
-	bcc :+
-	rts
-
-:	ldxy name_top
+	ldxy name_top
 	stxy @dest
 	ldy #LABEL_NAME
 	txa
@@ -1700,43 +2162,10 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	lda @dest+1
 	PAGE_STORE label, SYM_RECORDS
 
-	lda id
-	asl
-	sta @idx
-	lda id+1
-	rol
-	sta @idx+1
-	lda @idx
-	clc
-	adc #<label_names_sorted
-	sta @idx
-	lda @idx+1
-	adc #>label_names_sorted
-	sta @idx+1
-	ldy #$00
-	lda @dest
-	PAGE_STORE @idx, SYM_INDEXES
-	iny
-	lda @dest+1
-	PAGE_STORE @idx, SYM_INDEXES
-	lda @idx+1
-	clc
-	adc #>(MAX_LABELS*2)
-	sta @idx+1
-	ldy #$00
-	lda id
-	PAGE_STORE @idx, SYM_INDEXES
-	iny
-	lda id+1
-	PAGE_STORE @idx, SYM_INDEXES
-
 	ldy #$00
 @copy:
 	lda (@name),y
-	jsr isseparator
-	bne :+
-	lda #$00
-:	PAGE_STORE @dest, SYM_NAMES
+	PAGE_STORE @dest, SYM_NAMES
 	beq @done
 	iny
 	bne @copy
@@ -1825,51 +2254,26 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;  - .XY:   address of the given label id
 ;  - label: points to the label struct that was returned
 .proc by_id
-	jsr loadlabel
-	ldxy addr
-	rts
+	jmp getaddr
 .endproc
 
 ;*******************************************************************************
 ; ID BY ALPHA INDEX
 ; Looks up the ID of the label at the provided alphabetical index.
-; Labels must be indexed (lbl::index) for this to return the correct ID.
 ; IN:
 ;  - .XY: the alphabetical index of the label to get the ID of
 ; OUT:
 ;  - .XY: the ID of the label at the given alphabetical index
 .proc id_by_alpha_index
-@arr = r0
-	txa
-	asl
-	sta @arr
-	tya
-	rol
-	sta @arr+1
-	;clc
-	lda @arr
-	adc #<label_names_sorted_ids
-	sta @arr
-	lda @arr+1
-	adc #>label_names_sorted_ids
-	sta @arr+1
-
-	ldy #$00
-	PAGE_LOAD @arr, SYM_INDEXES
-	tax
-	iny
-	PAGE_LOAD @arr, SYM_INDEXES
-	tay
-	rts
+	jsr ensure_index
+	lda #>label_names_sorted_ids
+	jmp read_index_id
 .endproc
 
 ;*******************************************************************************
 ; BY ADDR
 ; Returns the label for a given address by performing a binary search on the
 ; cache of sorted label addresses
-; NOTE: Labels must be indexed (lbl::index) in order for this function to return
-; the correct ID. If you've added a label since the last index, it is necessary
-; to re-index.
 ; IN:
 ;  - .XY: the label address to get the name of
 ; OUT:
@@ -1877,56 +2281,109 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;         the one provided.
 ;  - .C: set if no EXACT match for the label is found
 .proc by_addr
-@arr        = r0
-@comparator = r2
-@target     = r6
-@cursor     = zp::tmp10
-	lda __label_num
-	ora __label_num+1
+@target = r6
+@low = rc
+@high = re
+@mid = zp::tmp10
+	jsr ensure_index
+	stxy @target
+	ldxy #label_addresses_sorted
+	stxy @low
+	lda __label_indexed_count
+	asl
+	sta @high
+	lda __label_indexed_count+1
+	rol
+	adc #>label_addresses_sorted
+	sta @high+1
+
+	; find the first key above the target in the half-open interval
+@search:
+	sec
+	lda @high
+	sbc @low
+	tax
+	lda @high+1
+	sbc @low+1
+	bne @half
+	cpx #$00
+	beq @found
+
+	; find the middle entry on a two-byte boundary
+@half:	lsr
+	tay
+	txa
+	ror
+	and #$fe		; offsets are even, so carry is clear
+	adc @low
+	sta @mid
+	tya
+	adc @low+1
+	sta @mid+1
+	ldy #$01
+	PAGE_LOAD @mid, SYM_INDEXES
+	cmp @target+1
+	bne @order
+	dey
+	PAGE_LOAD @mid, SYM_INDEXES
+	cmp @target
+@order:	bcc @higher
+	beq @higher
+	ldxy @mid
+	stxy @high
+	jmp @search
+@higher:
+	ldxy @mid
+	add16 #$02
+	stxy @low
+	jmp @search
+
+	; switch from sorted addresses to their matching symbol IDs
+@found:	lda @low+1
+	clc
+	adc #>(label_addresses_sorted_ids-label_addresses_sorted)
+	sta @low+1
+@previous:
+	ldxy @low
+	cmpw #label_addresses_sorted_ids
 	beq @none
-	lda #<label_addresses_sorted
-	sta @arr
-	lda #>label_addresses_sorted
-	sta @arr+1
+	sub16 #$02
+	stxy @low
+	ldy #$00
+	PAGE_LOAD @low, SYM_INDEXES
+	tax
+	iny
+	PAGE_LOAD @low, SYM_INDEXES
+	tay
 
-	lda #<addr_comparator
-	sta @comparator
-	lda #>addr_comparator
-	sta @comparator+1
-
-	jsr find_sorted
-@candidate:
+	; skip labels without an assembled address and float constants
 	jsr loadlabel
+	lda file_id
+	bpl @excluded
 	lda flags
 	and #$fe
 	cmp #(SEG_FLOAT << 1)
-	beq @previous		; pool handles are not addresses
+	beq @excluded
 	ldxy addr
 	cmpw @target
-	beq @exact
-	bcs @previous
 	ldxy id
+	bcs @exact
 	sec
 	rts
-@exact:
-	ldxy id
-	clc
-	rts
-@previous:
-	ldxy @cursor
-	cmpw #label_addresses_sorted_ids
+@excluded:
+	lda addr
+	ora addr+1
+	bne @previous		; a float pool handle may hide a lower address
+	ldxy zero_id		; every remaining key is zero
+	cpy #$ff
 	beq @none
-	bcc @none
-	decw @cursor
-	decw @cursor
-	ldy #$00
-	PAGE_LOAD @cursor, SYM_INDEXES
-	tax
-	iny
-	PAGE_LOAD @cursor, SYM_INDEXES
-	tay
-	jmp @candidate
-
+	lda @target
+	ora @target+1
+	beq @exact
+	sec
+	rts
+@exact:	clc
+	rts
 @none:	ldxy #$ffff
 	RETURN_ERR ERR_LABEL_UNDEFINED
 .endproc
@@ -1939,18 +2396,28 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; OUT:
 ;   - .XY: the id of the nth label (in sorted order)
 .proc id_by_addr_index
+	jsr ensure_index
+	lda #>label_addresses_sorted_ids
+	; fall through to read_index_id
+.endproc
+
+;*******************************************************************************
+; READ INDEX ID
+; Reads a symbol ID from a page-aligned index array.
+; IN:
+;   - .A: high byte of the array base
+;   - .XY: item index
+; OUT:
+;   - .XY: symbol ID
+.proc read_index_id
 @tmp = rc
+	sta @tmp+1
 	txa
 	asl
 	sta @tmp
 	tya
 	rol
-	sta @tmp+1
-	lda @tmp
-	adc #<label_addresses_sorted_ids
-	sta @tmp
-	lda @tmp+1
-	adc #>label_addresses_sorted_ids
+	adc @tmp+1
 	sta @tmp+1
 	ldy #$00
 	PAGE_LOAD @tmp, SYM_INDEXES
@@ -1969,7 +2436,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; OUT:
 ;  - .C: set if the label is NOT valid
 .proc is_valid
-	jsr canonical_name
+	jsr read_name_token
 	bcs @ret
 	jmp is_valid_name
 @ret:	rts
@@ -1977,7 +2444,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 ;*******************************************************************************
 ; IS VALID NAME
-; Validates a canonical symbol token.
+; Checks the characters in a symbol name.
 ; IN:
 ;   - .XY: zero-terminated name
 ; OUT:
@@ -2074,10 +2541,17 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; OUT:
 ;  - label: label data is loaded (via loadlabel)
 ;  - .XY:   address of the label
+;  - .C:    set if its value has not been assembled
 .proc getaddr
 	jsr loadlabel
+	lda file_id
+	bpl @unknown
 	ldxy addr
+	clc
 	rts
+@unknown:
+	ldxy #$0000
+	RETURN_ERR ERR_LABEL_UNDEFINED
 .endproc
 
 ;*******************************************************************************
@@ -2090,8 +2564,11 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - .XY: line number within file (zero if no source definition is available)
 .proc get_file_and_line
 	jsr loadlabel
+	jsr project_edits
 	ldxy lineno
 	lda file_id
+	and #LABEL_FILE_MASK
+	clc
 	rts
 .endproc
 
@@ -2102,39 +2579,76 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - label_fileid: file ID of the symbol
 ;   - label_lineno: line number for the symbol
 .proc set_location
-	ldy #LABEL_FILE
+	jsr forget_location
+
+	; detach an existing symbol before assigning it to another file
+	lda file_id
+	eor zp::label_fileid
+	and #LABEL_FILE_MASK
+	beq same_file
+	jsr unlink_file
+
+	; fresh and recycled IDs have no previous file link
+::new_record_location:
+	lda #$01
+same_file:
+	pha
 	lda zp::label_fileid
+	and #LABEL_FILE_MASK
+	sta zp::label_fileid
+
+	; store the new file ID with the symbol's assembled flag
+	lda file_id
+	and #LABEL_ASSEMBLED
+	ora zp::label_fileid
+	sta file_id
+	ldy #LABEL_FILE
 	PAGE_STORE label, SYM_RECORDS
-	iny
-	lda zp::label_lineno
-	PAGE_STORE label, SYM_RECORDS
-	iny
-	lda zp::label_lineno+1
-	PAGE_STORE label, SYM_RECORDS
-	rts
+	ldxy zp::label_lineno
+	stxy lineno
+	jsr store_line
+	jsr count_location
+	pla
+	beq @done
+	jmp link_file
+@done:	rts
 .endproc
 
 ;*******************************************************************************
 ; REMAP FILES
-; Translate the file IDs of the loaded .D symbol table after dbgi::load.
+; Translates saved file IDs after dbgi::load.
+; OUT:
+;   - .C: set if a saved file ID is invalid and the table was discarded
 .proc remap_files
 @id=r8
+	jsr flush_edits
+	jsr clear_file_heads
 	ldxy #$0000
 	stxy @id
 @loop:	ldxy @id
 	cmpw __label_num
 	beq @done
-	jsr get_file_and_line
-	cpx #$00
-	bne @map
-	cpy #$00
-	beq @next		; no source definition -> skip
+	jsr loadlabel		; pending mappings were drained above
+	lda lineno
+	ora lineno+1
+	beq @next
 
-@map:	CALL FINAL_BANK_DEBUG, dbgi::globalfile
-	bcs @ret
+	; translate the saved file ID to its ID in this session
+	lda file_id
+	and #LABEL_FILE_MASK
+	CALL FINAL_BANK_DEBUG, dbgi::globalfile
+	jcs clear_load_error
+	sta zp::label_fileid
+	jsr forget_location
+	lda file_id
+	and #LABEL_ASSEMBLED
+	ora zp::label_fileid
+	sta file_id
 	ldy #LABEL_FILE
 	PAGE_STORE label, SYM_RECORDS
-@next:	incw @id
+	jsr count_location
+@next:	jsr link_file
+	incw @id
 	jmp @loop
 @done:	clc
 @ret:	rts
@@ -2195,561 +2709,127 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 .endproc
 
 ;*******************************************************************************
-; MACROS
-; These macros are used by sort_by_addr
-
-;*******************************************************************************
-; SETPTRS ADDR
-; update @idi and @idj based on the values of @i and @j
-; these pointers are offset by a fixed amount from @i and @j
-.proc setptrs_addr
-@i   = r0
-@j   = r2
-@idi = zp::tmp10
-@idj = zp::tmp12
-	lda @i
-	clc
-	adc #<(label_addresses_sorted_ids-label_addresses_sorted)
-	sta @idi
-	lda @i+1
-	adc #>(label_addresses_sorted_ids-label_addresses_sorted)
-	sta @idi+1
-
-	lda @j
-	;clc
-	adc #<(label_addresses_sorted_ids-label_addresses_sorted)
-	sta @idj
-	lda @j+1
-	adc #>(label_addresses_sorted_ids-label_addresses_sorted)
-	sta @idj+1
-	rts
-.endproc
-
-;*******************************************************************************
-; SETPTRS NAME
-; update @idi and @idj based on the values of @i and @j
-; these pointers are offset by a fixed amount from @i and @j
-.proc setptrs_name
-@i   = r0
-@j   = r2
-@idi = zp::tmp10
-@idj = zp::tmp12
-	lda @i
-	clc
-	adc #<(label_names_sorted_ids-label_names_sorted)
-	sta @idi
-	lda @i+1
-	adc #>(label_names_sorted_ids-label_names_sorted)
-	sta @idi+1
-
-	lda @j
-	;clc
-	adc #<(label_names_sorted_ids-label_names_sorted)
-	sta @idj
-	lda @j+1
-	adc #>(label_names_sorted_ids-label_names_sorted)
-	sta @idj+1
-	rts
-.endproc
-
-;*******************************************************************************
-; FIND SORTED
-; Finds the last entry at or below the target using the given comparator
-; IN:
-;   - .XY: value to find
-;   - r0:  array to seek within
-;   - r2:  comparator to use for binary search
-.proc find_sorted
-@arr        = r0
-@comparator = r2
-@a          = r4
-@b          = r6
-@lb         = rc
-@ub         = re
-@m          = zp::tmp10
-@top        = zp::tmp12
-	stxy @b
-
-	; if no labels exist, there is nothing to find
-	lda __label_num
-	ora __label_num+1
-	bne :+
-	RETURN_ERR ERR_LABEL_UNDEFINED
-
-:	lda __label_num
-	asl
-	sta @ub
-	lda __label_num+1
-	rol
-	sta @ub+1
-
-	; @lb = @arr
-	; @ub = @arr + (__label_num*2)
-	lda @arr
-	sta @lb
-	adc @ub
-	sta @ub
-	sta @top
-	lda @arr+1
-	sta @lb+1
-	adc @ub+1
-	sta @ub+1
-	sta @top+1
-
-;-------------------------------------------------------------------------------
-@loop:	lda @ub
-	sec
-	sbc @lb
-	tax
-	lda @ub+1
-	sbc @lb+1
-	bcc @done	; if low > high, not found
-	lsr		; calculate (high-low) / 2
-	tay
-	txa
-	ror		; carry cleared because multiple of 2
-	and #$fe	; align to element size
-	adc @lb		; mid = low + ((high - low) / 2)
-	sta @m
-	tya
-	adc @lb+1
-	sta @m+1
-
-	; if mid is one past the last element, the target is > all entries
-	ldx @m
-	ldy @m+1
-	cmpw @top
-	bne :+
-	jmp @past_end
-
-:	ldy #$00
-
-	; load A[mid] and compare our target against it
-	PAGE_LOAD @m, SYM_INDEXES
-	sta @a
-	iny
-	PAGE_LOAD @m, SYM_INDEXES
-	sta @a+1
-	jsr @compare_func
-	beq @modlow	; search right through all equal entries
-	bcs @modhigh	; A[mid] > value
-
-@modlow:
-	; A[mid] <= value
-	lda @m		; low = mid + element size
-	clc		; equality also reaches here, with carry set
-	adc #$02
-	sta @lb
-	lda @m+1
-	adc #$00
-	sta @lb+1
-	jmp @loop
-
-@modhigh:		; A[mid] > value
-	lda @m		; high = mid - element size
-	;sec
-	sbc #$02
-	sta @ub
-	lda @m+1
-	sbc #$00
-	sta @ub+1
-	jmp @loop
-
-@done:	bne @err	; if not exact match, jump to error handling
-
-;-------------------------------------------------------------------------------
-@ok:	; look up the ID for the address
-	lda @m
-	clc
-	adc #<(label_addresses_sorted_ids - label_addresses_sorted)
-	sta @m
-
-	lda @m+1
-	adc #>(label_addresses_sorted_ids - label_addresses_sorted)
-	sta @m+1
-
-	ldy #$00
-	PAGE_LOAD @m, SYM_INDEXES
-	tax
-	iny
-	PAGE_LOAD @m, SYM_INDEXES
-	tay
-	RETURN_OK
-
-@err:	ldxy @ub	; get the lower bound of where our search ended
-	stxy @m		; and set our result variable to it (ub < lb here)
-	jsr @ok		; get the closest label
-	cmpw __label_num	; was the result a valid label?
-	bcc :+		; if so, continue to return
-
-@past_end:
-	; if label wasn't valid, get the highest label by address
-	lda @top
-	sec
-	sbc #$02
-	sta @m
-	lda @top+1
-	sbc #$00
-	sta @m+1
-	jsr @ok
-
-:	sec
-	rts
-
-;-------------------------------------------------------------------------------
-@compare_func:
-	jmp (@comparator)
-.endproc
-
-;*******************************************************************************
 ; INDEX
-; Updates the by-address and by-name sorting of the labels. This allows labels
-; to be looked up by their address (see lbl::by_addr), or their
-; name (see lbl::by_name)
-;
-; Code adapted from code by Vladimir Lidovski aka litwr (with help of BigEd)
-; via codebase64.org
+; Sorts symbol IDs by address and by name.
+; OUT:
+;   - .C: clear
 .proc index
-@i          = r0
-@j          = r2
-@a          = r4
-@b          = r6
-@ub         = r8
-@lb         = ra
-@tmp        = rc
-@num        = re
-@idi        = zp::tmp10
-@idj        = zp::tmp12
-@sp         = zp::tmp14
-@comparator = zp::tmp15
-@setptrs_fn = zp::util
-@arr        = zp::util+2
+	jsr flush_edits
+@slot = r4
+@idx = r6
+	lda indexes_dirty
+	jeq @done
 	lda __label_num+1
-	bne @index_by_addr	; > 255 labels -> sort
+	bne @busy
 	lda __label_num
-	cmp #$02
-	bcs @index_by_addr
-	clc
-	rts			; 0 or 1 labels -> nothing to sort
-
-;-------------------------------------------------------------------------------
-; index by address
-@index_by_addr:
-.ifdef vic20
-	lda #SYMBOL_INDEXES_BANK
-	sta $9ffa
-	lda #SYMBOL_INDEXES_BANK+1
-	sta $9ffc
-	ldxy #$4000
-.else
-	ldxy #label_addresses_sorted
-.endif
-	stxy @arr
-	ldxy #setptrs_addr
-	stxy @setptrs_fn
-	ldxy #addr_comparator
-	jsr @index
-
-;-------------------------------------------------------------------------------
-; index by name
-@index_by_name:
-.ifdef vic20
-	lda #SYMBOL_INDEXES_BANK+2
-	sta $9ffa
-	lda #SYMBOL_INDEXES_BANK+3
-	sta $9ffc
-	ldxy #$4000
-.else
-	ldxy #label_names_sorted
-.endif
-	stxy @arr
-	ldxy #setptrs_name
-	stxy @setptrs_fn
-	ldxy #name_comparator
-
-	jsr @index
-	SELECT_BANK "SYMBOLS"
+	cmp #BUSY_RECORDS
+	bcc @build
+@busy:	CALL FINAL_BANK_DEBUG, working::show
+	jsr @build
+	CALL FINAL_BANK_DEBUG, working::hide
 	clc
 	rts
 
-	; fall through to @index
+@build:	lda #$00
+	sta indexes_dirty
+	sta @slot
+	sta @slot+1
+	sta __label_indexed_count
+	sta __label_indexed_count+1
+	ldxy #$ffff
+	stxy zero_id
 
-;-------------------------------------------------------------------------------
-; MAIN INDEX SUBPROC
-@index:	stxy @comparator
+@next:	ldxy @slot
+	cmpw __label_num
+	beq @sort
+	jsr loadlabel
+	jsr live_record
+	beq @advance
 
-	; @num = 2*(__label_num-1)
-	lda __label_num
-	sec
-	sbc #$01
-	sta @num
-	lda __label_num+1
-	sbc #$00
-	sta @num+1
-	asl @num
-	rol @num+1
-	jmp @quicksort	; enter the sort routine
+	; remember an assembled integer label at address zero
+	lda addr
+	ora addr+1
+	bne @keys
+	lda file_id
+	bpl @keys
+	lda flags
+	and #$fe
+	cmp #(SEG_FLOAT << 1)
+	beq @keys
+	ldxy @slot
+	stxy zero_id
 
-@quicksort0:
-	tsx
-	cpx #16		; stack limit
-	bcs @qsok
+	; add the address, name and matching IDs to the sort tables
+@keys:	lda __label_indexed_count
+	asl
+	sta @idx
+	lda __label_indexed_count+1
+	rol
+	adc #>label_addresses_sorted
+	sta @idx+1
+	ldxy addr
+	jsr @put
+	ldxy @slot
+	jsr @put
+	ldxy name
+	jsr @put
+	ldxy @slot
+	jsr @put
+	incw __label_indexed_count
+@advance:
+	incw @slot
+	jmp @next
+@sort:	CALL FINAL_BANK_MACROS, ::symbol_sort::run
+@done:	clc
+	rts
 
-	ldx @sp
-	txs
-
-@quicksort:
-	; initialize upper bound pointer to end of array to sort
-	lda @arr
-	sta @lb
-	clc
-	adc @num
-	sta @ub
-	lda @arr+1
-	sta @lb+1
-	adc @num+1
-	sta @ub+1
-
-	tsx
-	stx @sp
-
-@qsok:	; @i = @lb
-	lda @lb
-	sta @i
-	lda @lb+1
-	sta @i+1
-
-	; @j = @ub
-	ldy @ub+1
-	sty @j+1
-	lda @ub
-	sta @j
-
-	; @tmp = (@j + @i) / 2
-	clc		; this code works only for the evenly aligned arrays
-	adc @i
-	and #$fc
-	sta @tmp
-	tya
-	adc @i+1
-	ror
-	sta @tmp+1
-	ror @tmp
-
-	; @a = array[(@j+@i) / 2]
-	ldy #$00
-.ifdef vic20
-	LOADB_Y @tmp
-.else
-	PAGE_LOAD @tmp, SYM_INDEXES
-.endif
-	sta @a
-	iny
-.ifdef vic20
-	LOADB_Y @tmp
-.else
-	PAGE_LOAD @tmp, SYM_INDEXES
-.endif
-	sta @a+1
-
-@qsloop1:
-	; @b = array[i]
-	; while (@b  > @a) { inc @i }
-	ldy #$00		; compare array[i] and x
-.ifdef vic20
-	LOADB_Y @i
-.else
-	PAGE_LOAD @i, SYM_INDEXES
-.endif
-	sta @b
-	iny
-.ifdef vic20
-	LOADB_Y @i
-.else
-	PAGE_LOAD @i, SYM_INDEXES
-.endif
-	sta @b+1
-
-	jsr @compare_func	; is @a < @b?
-	bcc @qs_l1
-	beq @qs_l1
-
-	lda #$02		; move @i to next element
-	clc
-	adc @i
-	sta @i
-	bcc @qsloop1
-	inc @i+1
-	bne @qsloop1		; branch always
-
-@qs_l1:	ldy #$00		; compare array[j] and x
-.ifdef vic20
-	LOADB_Y @j
-.else
-	PAGE_LOAD @j, SYM_INDEXES
-.endif
-	sta @b
-	iny
-.ifdef vic20
-	LOADB_Y @j
-.else
-	PAGE_LOAD @j, SYM_INDEXES
-.endif
-	sta @b+1
-	jsr @compare_func	; is @a < @b?
-	bcs @qs_l3		; if so, break
-
-	lda @j
-	sec
-	sbc #$02		; move @j to prev element
-	sta @j
-	bcs @qs_l1
-	dec @j+1
-	bne @qs_l1		; branch always
-
-@qs_l3:
-	lda @j			; compare iterators i and j
-	cmp @i
-	lda @j+1
-	sbc @i+1
-	bcc @qs_l8
-
-@qs_l6:	jsr @setptrs
-.ifdef vic20
-	SWAPB_Y @i, @j
-.else
-	INDEX_SWAP @i, @j
-.endif		; swap array[@i] and array[@j]
-.ifdef vic20
-	SWAPB_Y @idi, @idj
-.else
-	INDEX_SWAP @idi, @idj
-.endif	; swap ids[@i] and ids[@j]
-
+; write .XY to the current index slot and select the next parallel array
+@put:	tya
+	ldy #$01
+	PAGE_STORE @idx, SYM_INDEXES
+	txa
 	dey
-	bpl @qs_l6
-
+	PAGE_STORE @idx, SYM_INDEXES
+	lda @idx+1
 	clc
-	lda #$02
-	adc @i
-	sta @i
-	bcc :+
-	inc @i+1
-:	sec
-	lda @j
-	sbc #$02
-	sta @j
-	bcs :+
-	dec @j+1
-	;lda @j
-:	cmp @i
-	lda @j+1
-	sbc @i+1
-	;bcc *+5
-	jmp @qsloop1
-
-@qs_l8:	lda @lb
-	cmp @j
-	lda @lb+1
-	sbc @j+1
-	bcs @qs_l5
-
-	lda @i+1
-	pha
-	lda @i
-	pha
-	lda @ub+1
-	pha
-	lda @ub
-	pha
-	lda @j+1
-	sta @ub+1
-	lda @j
-	sta @ub
-	jsr @quicksort0
-
-	pla
-	sta @ub
-	pla
-	sta @ub+1
-	pla
-	sta @i
-	pla
-	sta @i+1
-
-@qs_l5:	lda @i
-	cmp @ub
-	lda @i+1
-	sbc @ub+1
-	bcs @done
-
-	lda @i+1
-	sta @lb+1
-	lda @i
-	sta @lb
-	jmp @qsok
-@done:  rts
-
-;-------------------------------------------------------------------------------
-@compare_func:
-	jmp (@comparator)
-
-;-------------------------------------------------------------------------------
-@setptrs:
-	jmp (@setptrs_fn)
-.endproc
-
-;*******************************************************************************
-; ADDR COMPARATOR
-; Comparator for the quicksort procedure for sort-by ADDRESS.
-; IN:
-;   - @a: address of first address to compare (LHS of comparison)
-;   - @b: address of second address to compare (RHS of comparison)
-; OUT:
-;   - .C: set if the address @a >= @b
-;   - .Z: set if the values are equal
-.proc addr_comparator
-@a = r4
-@b = r6
-	lda @a+1
-	cmp @b+1
-	bne :+
-	lda @a
-	cmp @b
-:	rts
-.endproc
-
-;*******************************************************************************
-; NAME COMPARATOR
-; Comparator for the quicksort procedure for sort-by NAME.
-; IN:
-;   - r4: word offset of the pivot name (LHS of comparison)
-;   - r6: word offset of the candidate name (RHS of comparison)
-; OUT:
-;   - .C: set if the pivot name sorts after or equals the candidate name
-;   - .Z: set if the names are equal
-; Compare NUL-terminated names directly in the pool; no fixed-size cache.
-.proc name_comparator
-@str_a = r4
-@str_b = r6
-@b = rc
-@savey = rd
-	sty @savey
-	ldy #0
-@loop:	PAGE_LOAD @str_b, SYM_NAMES
-	sta @b
-	PAGE_LOAD @str_a, SYM_NAMES
-	cmp @b
-	bne @done
-	cmp #0
-	beq @equal
-	iny
-	bne @loop
-@equal:	sec
-@done:	php
-	ldy @savey
-	plp
+	adc #>(MAX_LABELS*2)
+	sta @idx+1
 	rts
+.endproc
+
+;*******************************************************************************
+; ENSURE INDEX
+; Rebuilds the sorted indexes if needed.
+; IN:
+;   - .XY: requested address or index
+; OUT:
+;   - .XY: preserved
+.proc ensure_index
+	lda indexes_dirty
+	beq @done
+
+	; save the requested index and scratch registers across the sort
+	txa
+	pha
+	tya
+	pha
+	ldx #$1f
+@save:	lda zp::tmp10,x
+	pha
+	dex
+	bpl @save
+	jsr index
+	ldx #$00
+@load:	pla
+	sta zp::tmp10,x
+	inx
+	cpx #$20
+	bcc @load
+	pla
+	tay
+	pla
+	tax
+@done:	rts
 .endproc
 
 ;*******************************************************************************
@@ -2790,6 +2870,17 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	sta label+1
 
 	; load the complete record into its matching zero-page fields
+	; fall through to read_label
+.endproc
+
+;*******************************************************************************
+; READ LABEL
+; Loads the complete record at the current symbol pointer.
+; IN:
+;   - label: record offset
+; OUT:
+;   - flags through lineno: fields from the matched record
+.proc read_label
 	ldxy label
 	jmp sympage::copy_record
 .endproc
@@ -3046,44 +3137,106 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; Dumps the symbol table to the open file.
 ; A 2-byte header (number of symbols) is stored first
 ; Named symbol records include definition lines and file IDs local to dbgi::dump's
-; filename table. Anonymous symbols are not dumped.
+; filename table, preserving the assembled bit. Anonymous symbols are omitted.
 .proc dump
+	lda #$00
+	beq dump_records
+.endproc
+
+;*******************************************************************************
+; DUMP PROGRAM
+; Writes the resolved symbols belonging to the assembled or linked program
+; IN:
+;   - output channel: open debug file
+; OUT:
+;   - .C: set on a symbol output error
+.export __label_dump_program
+.proc __label_dump_program
+	lda #$01
+	; fall through to dump_records
+.endproc
+
+;*******************************************************************************
+; DUMP RECORDS
+; Numbers the saved symbols consecutively, starting at zero
+; IN:
+;   - .A: zero for live editor symbols or nonzero for resolved program symbols
+; OUT:
+;   - .C: set on a symbol output error
+.proc dump_records
 @symname = r0
 @symdata = r2
 @cnt     = r4
-	CALL FINAL_BANK_DEBUG, dbgi::preparefiles
-	; write the number of symbols
-	lda __label_num
-	sta @cnt
+@serial  = r6
+	sta dump_resolved
+	jsr flush_edits
+	lda dump_resolved
+	beq @all
+	CALL FINAL_BANK_DEBUG, dbgi::prepare_object_files
+	jmp @count
+@all:	CALL FINAL_BANK_DEBUG, dbgi::preparefiles
+
+	; count the records that will be written
+@count:	ldxy #$0000
+	stxy @cnt
+	stxy @serial
+@size:	ldxy @serial
+	cmpw __label_num
+	beq @header
+	jsr loadlabel
+	jsr dumpable_record
+	beq :+
+	incw @cnt
+:	incw @serial
+	jmp @size
+
+@header:
+	lda @cnt
 	jsr krn::chrout
-	lda __label_num+1
-	sta @cnt+1
+	lda @cnt+1
 	jsr krn::chrout
 	ora @cnt
-	beq @done			; no symbols
-
+	jeq @done
 	jsr setup_for_load_or_dump
-
-@l0:	; write symbol data for this label
-	ldy #$00
+	ldxy #$0000
+	stxy @serial
+@l0:	ldxy @symdata
+	jsr sympage::copy_record
+	jsr dumpable_record
+	bne @live
+	jsr next_sym
+	jmp @l0
+@live:	ldy #$00
 	SELECT_BANK "SYMBOLS"
 @record:
 	PAGE_LOAD @symdata, SYM_RECORDS
 	cpy #LABEL_FILE
+	bne @flags
+	CALL FINAL_BANK_DEBUG, dbgi::dump_symbol_file
+	jmp @nextbyte
+
+	; write consecutive symbol IDs in the output file
+@flags:	cpy #LABEL_ID
 	bne :+
-	CALL FINAL_BANK_DEBUG, dbgi::localfile
-:
-	cpy #LABEL_FLAGS
+	lda @serial
+	jmp @writebyte
+:	cpy #LABEL_ID+1
+	bne :+
+	lda @serial+1
+	jmp @writebyte
+:	cpy #LABEL_FLAGS
 	bne @writebyte
 	cmp #(SEG_FLOAT << 1)
 	bne @writebyte
 	lda #(SEG_FLOAT_PACKED << 1)
 @writebyte:
 	jsr krn::chrout
+@nextbyte:
 	iny
 	cpy #SIZEOF_LABEL
 	bcc @record
 
+	; write the packed value after a float record
 	ldy #LABEL_FLAGS
 	PAGE_LOAD @symdata, SYM_RECORDS
 	cmp #(SEG_FLOAT << 1)
@@ -3113,31 +3266,51 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	bne :-
 
 	jsr next_sym
+	incw @serial
 
 	; decrement count and repeat until all labels are dumped
 	lda @cnt
 	bne :+
 	dec @cnt+1
 :	dec @cnt
-	bne @l0
+	jne @l0
 	lda @cnt+1
-	bne @l0
+	jne @l0
 
 @done:	clc
 @ret:	rts
 .endproc
 
 ;*******************************************************************************
+; DUMPABLE RECORD
+; Tests whether the selected symbol belongs in the current output file
+; IN:
+;   - file_id: file and assembled flag
+;   - flags: symbol segment and addressing mode
+;   - lineno: definition line
+; OUT:
+;   - .Z: set to omit this record
+.proc dumpable_record
+	lda dump_resolved
+	jeq live_record
+	bit file_id
+	bpl @omit
+	lda flags
+	and #$fe		; segment zero is an unresolved import
+	rts
+@omit:	lda #$00
+	rts
+.endproc
+
+;*******************************************************************************
 ; LOAD
-; Loads the symbol table from the open file and rebuilds the hash map and
-; sorted indexes for all loaded symbols.
+; Loads the symbol table and rebuilds its hash map and per-file lists.
 ; OUT:
 ;   - .C: set on error (corrupt or truncated symbol table)
 .proc load
 @symname = r0
 @symdata = r2
 @cnt     = r4
-@idx     = r6
 	jsr clr
 
 	; load the number of symbols
@@ -3171,6 +3344,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	cpy #SIZEOF_LABEL
 	bcc :-
 
+	; read a saved float value and replace it with its pool index
 	ldy #LABEL_FLAGS
 	PAGE_LOAD @symdata, SYM_RECORDS
 	and #$fe
@@ -3230,7 +3404,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	lda @cnt+1
 	jne @l0
 
-	; rebuild the hash map and index arrays from the loaded symbols
+	; rebuild name buckets and file lists from the loaded records
 	SELECT_BANK "SYMBOLS"
 	lda #$00
 	sta @cnt
@@ -3238,31 +3412,19 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 @rebuild:
 	ldxy @cnt
 	cmpw __label_num
-	beq @indexit		; all symbols rebuilt -> sort the indexes
-	jsr loadlabel		; load label, hash, addr, and name pointers
+	beq @loaded
+	jsr loadlabel
+	ldxy @cnt		; each file link must identify its own record
+	cmpw id
+	bne @bad_id
+	jsr live_record
+	bne :+
+	lda #$01
+	sta retired
 
-	; @idx = label_addresses_sorted + id*2
-	lda @cnt
-	asl
-	sta @idx
-	lda @cnt+1
-	rol
-	sta @idx+1
-	lda @idx
-	adc #<label_addresses_sorted
-	sta @idx
-	lda @idx+1
-	adc #>label_addresses_sorted
-	sta @idx+1
-
-	ldxy addr
-	jsr @putidx		; label_addresses_sorted[id] = ADDR
-	ldxy @cnt
-	jsr @putidx		; label_addresses_sorted_ids[id] = id
-	ldxy name
-	jsr @putidx		; label_names_sorted[id] = NAME pointer
-	ldxy @cnt
-	jsr @putidx		; label_names_sorted_ids[id] = id
+	; rebuild the file's location count and symbol list
+:	jsr count_location
+	jsr link_file
 
 	; use the stored hash to append the label to its bucket's list
 	ldxy hash
@@ -3272,8 +3434,8 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	incw @cnt
 	jmp @rebuild
 
-@indexit:
-	jsr index		; sort the rebuilt indexes
+@loaded:	lda #$01
+	sta indexes_dirty	; defer sorting until the first indexed read
 	RETURN_OK
 
 ;-------------------------------------------------------------------------------
@@ -3284,32 +3446,28 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 @trunc:	pla			; unwind @getb's return address
 	pla
+@bad_id:
 	lda #ERR_IO_ERROR
 
-@error:	pha
+@error:	; fall through to clear_load_error
+.endproc
+
+;*******************************************************************************
+; CLEAR LOAD ERROR
+; Discards the incomplete symbol table after a failed load or file remap.
+; IN:
+;   - .A: error code
+; OUT:
+;   - .A: preserved error code
+;   - .C: set
+.proc clear_load_error
+	pha
 	SELECT_BANK "SYMBOLS"
 	jsr clr			; don't leave a partially loaded symbol table
 	pla
 	sec
 	rts
 
-;-------------------------------------------------------------------------------
-; write .XY to (@idx) then advance @idx to point to the next parallel array
-@putidx:
-	tya
-	ldy #$01
-	PAGE_STORE @idx, SYM_INDEXES
-	txa
-	dey
-	PAGE_STORE @idx, SYM_INDEXES
-	lda @idx
-	clc
-	adc #<(MAX_LABELS*2)
-	sta @idx
-	lda @idx+1
-	adc #>(MAX_LABELS*2)
-	sta @idx+1
-	rts
 .endproc
 
 ;*******************************************************************************
@@ -3368,5 +3526,1743 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	rts
 @nomatch:
 	lda #$ff
+	rts
+.endproc
+
+;*******************************************************************************
+; DISCOVER
+; Records where a label is defined before assembly.
+; IN:
+;   - .XY:              qualified name in shared RAM
+;   - zp::label_fileid: source file ID
+;   - zp::label_lineno: physical definition line
+; OUT:
+;   - .XY: symbol ID on success
+;   - .C: set if the name is invalid or symbol storage is full
+.proc discover
+	lda #ADD_DISCOVERED
+	jmp addlabel
+.endproc
+
+;*******************************************************************************
+; FIND VALUE
+; Finds a label by name if it has an assembled or imported value.
+; IN:
+;   - .XY: source name
+; OUT:
+;   - .XY: symbol ID on success
+;   - .C: set if absent or only discovered
+.proc find_value
+	lda #$01
+	jmp lookup
+.endproc
+
+;*******************************************************************************
+; INVALIDATE FILE
+; Clears source-only locations before a reload or after a failed source load.
+; IN:
+;   - .A: source file ID
+; OUT:
+;   - r0-rf: preserved
+.proc invalidate_file
+	pha
+	jsr settle_file
+	pla
+	tax
+	DISCOVERY_LOAD located_lo
+	bne @needed
+	DISCOVERY_LOAD located_hi
+	beq @done
+
+	; walk this file's symbols and clear source-only locations
+@needed:
+	txa
+	jsr first_file_symbol
+@loop:	cpy #$ff
+	beq @done
+	jsr loadlabel
+	lda file_id
+	bmi @next		; keep the loaded program's assembled location
+	jsr clear_line
+@next:	ldxy id
+	jsr next_file_symbol
+	jmp @loop
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; CLEAR LOCATION
+; Clears one definition location and returns the next symbol ID in the file
+; IN:
+;   - .A: source file ID
+;   - .XY: current symbol ID
+; OUT:
+;   - .XY: next symbol ID, or $ffff at the end of the file list
+.export __label_clear_location
+.proc __label_clear_location
+	cmpw __label_num
+	jcs first_file_symbol	; the table was replaced between idle visits
+	pha
+	jsr loadlabel
+	lda file_id
+	and #LABEL_FILE_MASK
+	sta temp
+	pla
+	cmp temp
+	jne first_file_symbol	; the next record moved to a different file
+	jsr clear_line
+	ldxy id
+	jmp next_file_symbol
+.endproc
+
+;*******************************************************************************
+; CLEAR LINE
+; Clears the symbol's source line and updates the file's location count
+; IN:
+;   - label: loaded symbol record
+.proc clear_line
+	lda lineno
+	ora lineno+1
+	beq @done
+	jsr forget_location
+	lda #$00
+	sta lineno
+	sta lineno+1
+	jmp store_line
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; BEGIN EDITS
+; Keeps idle processing out of an unfinished editor operation.
+.export __label_begin_edits
+.proc __label_begin_edits
+	inc edit_depth
+	rts
+.endproc
+
+;*******************************************************************************
+; END EDITS
+; Ends an editor operation without walking its symbols.
+.export __label_end_edits
+.proc __label_end_edits
+	lda edit_depth
+	beq @done
+	dec edit_depth
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; QUEUE EDIT
+; Combines adjacent source edits into one line range and total line offset.
+; IN:
+;   - r0-r1: affected line
+;   - r2: line offset ($01 insert, $ff delete, $00 character edit)
+;   - r3: nonzero to preserve the affected line
+;   - r5: source file ID, or $ff if unnamed
+; OUT:
+;   - r0-rf: preserved
+.export __label_queue_edit
+.proc __label_queue_edit
+event_file = r6
+event_prefix = r7
+event_end = r9
+event_delta = rb
+edit_current_end = rd
+@line = r0
+@offset = r2
+@preserve = r3
+@file = r5
+	ldx @file
+	cpx #MAX_FILES
+	bcs @empty
+	DISCOVERY_LOAD located_hi
+	bne @check
+	DISCOVERY_LOAD located_lo
+	beq @empty
+@check:	jsr cache_edit
+	bne @range
+@empty:	rts
+
+@range:
+	ldx #$08
+@save:	lda event_file,x
+	pha
+	dex
+	bpl @save
+
+	; record the preserved prefix and last invalidated line for this edit
+	lda @file
+	sta event_file
+	ldxy @line
+	stxy event_prefix
+	stxy event_end
+	lda #$00
+	sta event_delta+1
+	lda @offset
+	sta event_delta
+	bpl @retained
+	dec event_delta+1
+	incw event_end
+@retained:
+	lda @preserve
+	bne @pending
+	decw event_prefix
+
+	; start a new range or compare this edit with the pending one
+@pending:
+	lda edit_file
+	cmp #$ff
+	jeq @new
+	cmp event_file
+	jne @flush
+
+	; compare this edit with the pending range in current source coordinates
+	ldxy edit_end
+	add16 edit_delta
+	stxy edit_current_end
+	ldxy event_prefix
+	cmpw edit_current_end
+	bcc @touching
+	bne @flush
+@touching:
+	ldxy event_end
+	cmpw edit_prefix
+	bcc @flush
+
+	; extend the invalidated range back into the original source coordinates
+	cmpw edit_current_end
+	bcc @prefix
+	beq @prefix
+	sub16 edit_delta
+	stxy edit_end
+@prefix:
+	ldxy event_prefix
+	cmpw edit_prefix
+	bcs @delta
+	stxy edit_prefix
+@delta:
+	ldxy edit_delta
+	add16 event_delta
+	stxy edit_delta
+	jmp @done
+
+@flush:
+	; queue the completed range before starting another edit run
+	jsr enqueue_edit
+
+	; save the new range and its line offset
+@new:	jsr reserve_edit_slot
+	lda event_file
+	sta edit_file
+	ldxy event_prefix
+	stxy edit_prefix
+	ldxy event_end
+	stxy edit_end
+	ldxy event_delta
+	stxy edit_delta
+@done:	ldx #$00
+@restore:
+	pla
+	sta event_file,x
+	inx
+	cpx #$09
+	bcc @restore
+	rts
+.endproc
+
+;*******************************************************************************
+; EDIT SLOT
+; Finds a nine-byte edit slot in the node pool.
+; IN:
+;   - .A: slot number, $01-$3f
+; OUT:
+;   - temp: node-pool offset
+.proc edit_slot
+	sta temp
+	ldx #>SYM_EDIT_QUEUE
+	stx temp+1
+	asl
+	asl
+	asl
+	bcc :+
+	inc temp+1
+:	clc
+	adc temp		; nine bytes per slot
+	bcc :+
+	inc temp+1
+:	sta temp
+	rts
+.endproc
+
+;*******************************************************************************
+; FILE QUEUE
+; Addresses a file's head and tail in the queue directory.
+; IN:
+;   - .A: file ID
+; OUT:
+;   - temp: head address (tail at displacement MAX_FILES)
+.proc file_queue
+	sta temp
+	lda #>SYM_EDIT_FILES
+	sta temp+1
+	rts
+.endproc
+
+;*******************************************************************************
+; FILE QUEUE HEAD
+; Reads the first range in the file's edit queue.
+; IN:
+;   - .A: file ID
+; OUT:
+;   - .A: first slot, or zero if empty
+;   - temp: file queue directory address
+.proc file_queue_head
+	jsr file_queue
+	ldy #$00
+	jmp read_node_byte
+.endproc
+
+;*******************************************************************************
+; CLEAR EDITS
+; Initializes the range pool and clears the ready-file bitmap.
+.proc clear_edits
+	jsr reset_edit_cache
+	sta edit_file
+	lda #$00
+	sta edit_jobs
+	sta edit_depth
+	sta work_stop
+	sta work_file
+	ldx #MAX_FILES/8-1
+:	sta edit_ready,x
+	dex
+	bpl :-
+	lda #<(1-SYM_EDIT_SLOTS)
+	sta edit_free
+	rts
+.endproc
+
+;*******************************************************************************
+; READY BIT
+; Tests whether a file has queued ranges
+; IN:
+;   - .A: file ID
+; OUT:
+;   - .X: bitmap byte index
+;   - .Y: index of the file's bit mask
+;   - .Z: set when the edit queue is empty
+.proc ready_bit
+	tax
+	and #$07
+	tay
+	txa
+	lsr
+	lsr
+	lsr
+	tax
+	lda edit_masks,y
+	and edit_ready,x
+	rts
+.endproc
+edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
+
+;*******************************************************************************
+; RESERVE EDIT SLOT
+; Reserves a slot for a new range, finishing a batch if the pool is full
+; OUT:
+;   - edit_slot_id: slot reserved for the new range
+.proc reserve_edit_slot
+	lda edit_free
+@slot:	bmi @unused
+	bne @reuse
+
+	; make room for another range within the current editor command
+	CALL FINAL_BANK_DEBUG, working::show
+@retry:	lda #EDIT_BATCH_SIZE
+	jsr preserve_step
+	lda edit_free
+	beq @retry
+	CALL FINAL_BANK_DEBUG, working::hide
+	lda edit_free
+	jmp @slot
+
+@unused:
+	; $c1..$ff encode untouched slots $01..$3f, followed by zero
+	inc edit_free
+	and #SYM_EDIT_SLOTS-1
+	sta edit_slot_id
+	rts
+
+	; take the first recycled slot off the free list
+@reuse:	sta edit_slot_id
+	jsr edit_slot
+	ldy #$00
+	jsr read_node_byte
+	sta edit_free
+	rts
+.endproc
+
+;*******************************************************************************
+; ENQUEUE EDIT
+; Appends the accumulated range to its file's queue
+; IN:
+;   - edit_file:    owner of the accumulated range, or $ff when empty
+;   - edit_slot_id: reserved queue slot when a range is present
+;   - edit_prefix:  last preserved line
+;   - edit_end:     last invalidated line
+;   - edit_delta:   signed line offset
+; OUT:
+;   - r0-rf: preserved
+.proc enqueue_edit
+	lda edit_file
+	bmi @done
+	jsr ready_bit
+	bne @write
+
+	; mark the file ready and start an empty queue
+	lda edit_masks,y
+	ora edit_ready,x
+	sta edit_ready,x
+	lda edit_jobs
+	bne :+
+	ldx edit_file		; start the first idle visit at this file
+	dex
+	stx work_file
+:	inc edit_jobs
+	lda edit_file
+	jsr file_queue
+	lda #$00
+	tay
+	jsr write_node_byte
+	ldy #MAX_FILES
+	jsr write_node_byte
+
+	; store the range and the number of symbols present at the edit
+@write:	lda edit_slot_id
+	jsr edit_slot
+	ldy #$00
+	lda #$00
+	jsr write_node_byte
+	lda __label_num
+	ldy #$07
+	jsr write_node_byte
+	iny
+	lda __label_num+1
+	jsr write_node_byte
+	ldy #$06
+@copy:	lda edit_file,y
+	jsr write_node_byte
+	dey
+	bne @copy
+
+	; link the new slot after the old tail, or install the first head
+	lda edit_file
+	jsr file_queue
+	ldy #MAX_FILES
+	jsr read_node_byte
+	tax
+	lda edit_slot_id
+	jsr write_node_byte
+	ldy #$00
+	cpx #$00
+	beq @link
+	txa
+	jsr edit_slot
+@link:	lda edit_slot_id
+	jsr write_node_byte
+
+	lda #$ff
+	sta edit_file
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; RANGE NEXT
+; Reads the next edit slot in the queue.
+; IN:
+;   - .A: queue slot
+; OUT:
+;   - .A: next slot, or zero at the tail
+.proc range_next
+	jsr edit_slot
+	ldy #$00
+	jmp read_node_byte
+.endproc
+
+;*******************************************************************************
+; APPLY RANGES
+; Updates a definition line by applying queued edits in order.
+; IN:
+;   - .A: first slot, or zero
+;   - .X: last slot to apply, or zero for the entire chain
+;   - lineno: stored definition line
+; OUT:
+;   - lineno: mapped line, or zero if removed
+.proc apply_ranges
+@slot = temp+2
+@last = temp+3
+@next = r6
+@limit = rd
+	stx @last
+@loop:	cmp #$00
+	beq @done
+	sta @slot
+	jsr edit_slot
+	ldxy temp
+	jsr sympage::copy_edit
+	ldxy id
+	cmpw @limit
+	bcs @advance		; definition was created after this edit
+	ldxy lineno
+	jsr map_edit
+	stxy lineno
+	txa
+	ora lineno+1
+	beq @done
+@advance:
+	lda @slot
+	cmp @last
+	beq @done
+	lda @next
+	jmp @loop
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; MAP EDIT
+; Calculates the definition line after one edit.
+; IN:
+;   - .XY: definition line
+;   - r7-r8: last preserved line
+;   - r9-ra: last invalidated line
+;   - rb-rc: signed line offset
+; OUT:
+;   - .XY: updated line, or zero for an invalidated definition
+.proc map_edit
+@prefix = r7
+@end = r9
+@delta = rb
+	cmpw @prefix
+	bcc @done
+	beq @done
+	cmpw @end
+	bcc @remove
+	beq @remove
+	add16 @delta
+@done:	rts
+@remove:
+	ldxy #$0000
+	rts
+.endproc
+
+;*******************************************************************************
+; PROJECT EDITS
+; Calculates the current definition line including pending edits.
+; IN:
+;   - id, file_id, lineno: loaded symbol metadata
+; OUT:
+;   - lineno: current definition line, or zero if unavailable
+;   - r0-rf: preserved
+.proc project_edits
+@file = temp+4
+	lda lineno
+	ora lineno+1
+	jeq @done
+	lda file_id
+	and #LABEL_FILE_MASK
+	cmp #MAX_FILES
+	bcs @done
+	ldx edit_jobs
+	bne :+
+	cmp edit_file
+	bne @done
+:	sta @file
+@scratch = r6
+@prefix = r7
+	ldx #$08
+@save:	lda @scratch,x
+	pha
+	dex
+	bpl @save
+
+	; find the first queued edit this symbol still needs
+	lda @file
+	jsr ready_bit
+	beq @pending
+	lda @file
+	cmp work_file
+	bne @head
+	lda work_stop
+	beq @head
+	lda work_cursor+1
+	bmi @visited		; the last pending symbol moved to another file
+	ldxy id
+	cmpw work_cursor
+	bcc @head
+	beq @head
+@visited:
+	lda work_stop
+	jsr range_next		; this symbol already received the active batch
+	jmp @apply
+@head:	lda @file
+	jsr file_queue_head
+@apply:	ldx #$00
+	jsr apply_ranges
+
+	; apply the edit still being collected for this file
+@pending:
+	lda @file
+	cmp edit_file
+	bne @restore
+	ldx #$05
+@copy:	lda edit_prefix,x
+	sta @prefix,x
+	dex
+	bpl @copy
+	ldxy lineno
+	jsr map_edit
+	stxy lineno
+@restore:
+	ldx #$00
+@pop:	pla
+	sta @scratch,x
+	inx
+	cpx #$09
+	bcc @pop
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; SETTLE FILE
+; Applies pending line edits to one file before changing a symbol.
+; IN:
+;   - .A: destination file ID
+; OUT:
+;   - r0-rf: preserved
+.proc settle_file
+@file = temp+4
+	cmp #MAX_FILES
+	bcs @done
+	sta @file
+	jsr reset_edit_cache
+	lda @file
+	cmp edit_file
+	bne @ready
+	jsr enqueue_edit
+@ready:	lda @file
+	jsr ready_bit
+	beq @done
+
+	; release the queued slots if this file has no locations left
+	ldx @file
+	DISCOVERY_LOAD located_lo
+	bne @drain
+	DISCOVERY_LOAD located_hi
+	bne @drain
+	cpx work_file
+	bne :+
+	lda #$00
+	sta work_stop
+:	txa
+	pha
+	ldx #$00
+	jsr release_ranges
+	pla
+	jmp unready_file
+@drain:
+	; keep an unrelated partially processed batch at its current cursor
+	ldx @file
+	cpx work_file
+	beq @same
+	ldy #$03
+@save:	lda work_file,y
+	pha
+	dey
+	bpl @save
+	stx work_file
+	lda #$00
+	sta work_stop
+	jsr @same
+	ldy #$00
+@restore:
+	pla
+	sta work_file,y
+	iny
+	cpy #$04
+	bcc @restore
+@done:	rts
+@same:	lda #$ff
+	jmp preserve_step
+.endproc
+
+;*******************************************************************************
+; FLUSH EDITS
+; Applies all pending line edits before saving or remapping the symbol table.
+.proc flush_edits
+	jsr enqueue_edit
+@loop:	lda edit_jobs
+	beq @done
+	jsr choose_work
+	lda work_file
+	jsr settle_file
+	jmp @loop
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; POLL
+; Advances queued updates while idle or while input waits for a free slot
+; OUT:
+;   - .A: UI key, or zero if no key was read
+;   - .Z: set if no key was read
+.export __label_poll
+.proc __label_poll
+	lda edit_free
+	bne @input
+	lda edit_jobs
+	beq @input
+	lda key::restore_pending
+	beq @work		; leave keys buffered until a slot is free
+
+@input:
+	CALLMAIN key::getch
+	ldx key::restore_pending
+	beq @key
+	lda #K_RESTORE
+	sta key::raw
+@key:	cmp #$00
+	bne @done
+
+	; check for pending work between editor commands
+	lda edit_depth
+	bne @empty
+	lda __label_num
+	ora __label_num+1
+	beq @empty
+	lda edit_file
+	cmp #$ff
+	bne @work
+	lda edit_jobs
+	beq @empty
+@work:	lda #EDIT_BATCH_SIZE
+	jsr preserve_step
+@empty:
+	lda #$00
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; CHOOSE WORK
+; Selects the next ready file between batches in round-robin order.
+; IN:
+;   - edit_jobs: nonzero ready-file count
+; OUT:
+;   - work_file: selected file
+.proc choose_work
+	lda work_stop
+	bne @done
+@next:	inc work_file
+	lda work_file
+	and #MAX_FILES-1
+	sta work_file
+	jsr ready_bit
+	bne @done
+	lda edit_ready,x
+	bne @next
+	lda work_file		; skip the rest of an empty bitmap byte
+	ora #$07
+	sta work_file
+	bne @next
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; PRESERVE STEP
+; Saves scratch registers while applying queued edits.
+; IN:
+;   - .A: maximum symbols to update, or $ff to finish the selected file
+; OUT:
+;   - r0-rf: preserved
+;   - label through temp+4: preserved
+.proc preserve_step
+@scratch = r6
+	tay
+	ldx #$09
+@regs:	lda @scratch,x
+	pha
+	dex
+	bpl @regs
+	ldx #$18
+@labels:
+	lda label,x
+	pha
+	dex
+	bpl @labels
+
+	; process one idle batch or finish all edits for the selected file
+	tya
+	bmi @drain
+	pha
+	jsr enqueue_edit
+	jsr choose_work
+	pla
+	jsr step_file
+	jmp @restore
+
+@drain:	lda #BUSY_RECORDS
+@quick:	pha
+	jsr @one
+	beq @finished
+	pla
+	sec
+	sbc #$01
+	bne @quick
+
+	CALL FINAL_BANK_DEBUG, working::show
+@busy:	jsr @one
+	bne @busy
+	CALL FINAL_BANK_DEBUG, working::hide
+	jmp @restore
+@finished:
+	pla
+
+@restore:
+	ldx #$00
+@restore_labels:
+	pla
+	sta label,x
+	inx
+	cpx #$19
+	bcc @restore_labels
+	ldx #$00
+@restore_regs:
+	pla
+	sta @scratch,x
+	inx
+	cpx #$0a
+	bcc @restore_regs
+	rts
+
+@one:	lda #$ff		; finish the active batch before any newer ranges
+	jsr step_file
+	lda work_file
+	jmp ready_bit
+.endproc
+
+;*******************************************************************************
+; STEP FILE
+; Applies the current batch of edits to one symbol
+; IN:
+;   - work_file: file to visit
+;   - .A: maximum ranges per batch, or $ff for all queued ranges
+.proc step_file
+@head = rf
+@limit = r7
+	sta @limit
+	lda work_file
+	jsr file_queue_head
+	sta @head
+	lda work_stop
+	bne @visit
+
+	; freeze the batch boundary so later edits start a separate walk
+	lda @head
+@batch:	sta work_stop
+	dec @limit
+	beq @first
+	jsr range_next
+	bne @batch
+@first:	lda work_file
+	jsr first_file_symbol
+	stxy work_cursor
+
+	; find the next symbol with a location in this file
+@visit:	ldxy work_cursor
+	cpy #$ff
+	beq @finish
+	jsr loadlabel
+	lda file_id
+	and #LABEL_FILE_MASK
+	cmp work_file
+	bne @next
+	lda lineno
+	ora lineno+1
+	beq @next
+
+	; apply the batch and update the count if the location was removed
+	ldx work_stop
+	lda @head
+	jsr apply_ranges
+	lda lineno
+	ora lineno+1
+	bne @store
+	ldx work_file
+	jsr decrement_locations
+@store:	jsr store_line
+@next:	ldxy id
+	jsr next_file_symbol
+	stxy work_cursor
+	cpy #$ff
+	bne @done
+
+	; release the batch and check for more edits to this file
+@finish:
+	lda work_file
+	ldx work_stop
+	jsr release_ranges
+	bne @reset		; more edits arrived after the batch was frozen
+	lda work_file
+	jsr unready_file
+@reset:	lda #$00
+	sta work_stop
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; STORE LINE
+; Writes the mapped definition line into the loaded record.
+; IN:
+;   - label: record offset
+;   - lineno: definition line
+.proc store_line
+	bit file_id
+	bmi @write
+	lda #$01
+	sta indexes_dirty
+	lda lineno
+	ora lineno+1
+	bne @write
+	lda #$01
+	sta retired
+@write:	ldy #LABEL_LINE
+	lda lineno
+	PAGE_STORE label, SYM_RECORDS
+	iny
+	lda lineno+1
+	PAGE_STORE label, SYM_RECORDS
+	rts
+.endproc
+
+;*******************************************************************************
+; RELEASE RANGES
+; Returns processed edit slots to the free list.
+; IN:
+;   - .A: file ID
+;   - .X: last slot to release, or zero for the whole queue
+; OUT:
+;   - .A: first remaining slot
+;   - .Z: set if the queue is empty
+.proc release_ranges
+@head = temp+2
+@file = temp+3
+	sta @file
+	jsr file_queue_head
+	beq @done
+	sta @head
+	cpx #$00
+	bne @tail
+	ldy #MAX_FILES
+	jsr read_node_byte
+	tax
+@tail:	txa
+	jsr edit_slot
+	ldy #$00
+	jsr read_node_byte
+	tax			; first slot remaining in the file queue
+
+	; link the released slots to the front of the free list
+	lda edit_free
+	jsr write_node_byte
+	lda @head
+	sta edit_free
+
+	; point the file queue at the first remaining slot
+	lda @file
+	jsr file_queue
+	txa
+	jmp write_node_byte
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; UNREADY FILE
+; Removes a file whose last pending update has finished from the bitmap.
+; IN:
+;   - .A: ready file ID
+.proc unready_file
+	jsr ready_bit
+	lda edit_masks,y
+	eor edit_ready,x
+	sta edit_ready,x
+	dec edit_jobs
+	rts
+.endproc
+
+;*******************************************************************************
+; CLEAR FILE HEADS
+; Empties every per-file symbol list before rebuilding the label table.
+.proc clear_file_heads
+	ldxy #SYM_FILE_HEADS
+	stxy temp
+	ldy #$00
+	lda #$ff
+@loop:	PAGE_STORE temp, SYM_RECORDS
+	iny
+	cpy #<(MAX_FILES*2)
+	bne @loop
+	clc
+	rts
+.endproc
+
+;*******************************************************************************
+; FILE HEAD SLOT
+; Locates a file's list head in the record pool.
+; IN:
+;   - .A: source file ID
+; OUT:
+;   - temp: paged offset
+;   - temp+4: symbol pool
+.proc file_head_slot
+	asl			; file IDs fit in seven bits
+	adc #<SYM_FILE_HEADS
+	sta temp
+	lda #>SYM_FILE_HEADS
+	adc #$00
+	sta temp+1
+	lda #SYM_RECORDS
+	sta temp+4
+	rts
+.endproc
+
+;*******************************************************************************
+; FILE NEXT SLOT
+; Locates a symbol's next-ID entry in the record or node pool.
+; IN:
+;   - .XY: symbol ID
+; OUT:
+;   - temp: paged offset
+;   - temp+4: symbol pool
+.proc file_next_slot
+	txa
+	asl
+	tax
+	tya
+	rol
+	tay
+	cpy #>(SYM_FILE_NEXT_SPLIT*2)
+	bcc @records
+
+	; store the upper IDs in the unused tail of the hash-node pool
+	add16 #(SYM_FILE_NEXT_NODES-SYM_FILE_NEXT_SPLIT*2)
+	stxy temp
+	lda #SYM_NODES
+	sta temp+4
+	rts
+@records:
+	add16 #SYM_FILE_NEXT_RECORDS
+	stxy temp
+	lda #SYM_RECORDS
+	sta temp+4
+	rts
+.endproc
+
+;*******************************************************************************
+; FIRST FILE SYMBOL
+; Reads the first symbol ID belonging to a file.
+; IN:
+;   - .A: source file ID
+; OUT:
+;   - .XY: first symbol ID, or $ffff for an empty list
+.export __label_first_file_symbol = first_file_symbol
+.proc first_file_symbol
+	jsr file_head_slot
+	jmp read_file_slot
+.endproc
+
+;*******************************************************************************
+; NEXT FILE SYMBOL
+; Reads the next symbol ID belonging to the same file.
+; IN:
+;   - .XY: current symbol ID
+; OUT:
+;   - .XY: next symbol ID, or $ffff at the end of the list
+.proc next_file_symbol
+	jsr file_next_slot
+	; fall through to read_file_slot
+.endproc
+
+;*******************************************************************************
+; READ FILE SLOT
+; Reads a symbol ID from a file-list slot.
+; IN:
+;   - temp: paged offset
+;   - temp+4: symbol pool
+; OUT:
+;   - .XY: stored symbol ID
+.proc read_file_slot
+.macro LOAD_ID pool
+	ldy #$00
+	PAGE_LOAD temp, pool
+	tax
+	iny
+	PAGE_LOAD temp, pool
+	tay
+	rts
+.endmacro
+	lda temp+4
+	bne @nodes
+	LOAD_ID SYM_RECORDS
+@nodes:	LOAD_ID SYM_NODES
+.endproc
+
+;*******************************************************************************
+; READ NODE BYTE
+; Reads one byte relative to a node-pool offset.
+; IN:
+;   - temp: node-pool offset
+;   - .Y: byte displacement
+; OUT:
+;   - .A: stored byte
+.proc read_node_byte
+	PAGE_LOAD temp, SYM_NODES
+	rts
+.endproc
+
+;*******************************************************************************
+; WRITE FILE SLOT
+; Writes a symbol ID to a file-list slot.
+; IN:
+;   - temp: paged offset
+;   - temp+4: symbol pool
+;   - .XY: symbol ID
+; OUT:
+;   - temp+2..3: preserved successor ID
+.proc write_file_slot
+.macro STORE_ID pool
+	tya
+	ldy #$01
+	PAGE_STORE temp, pool
+	dey
+	txa
+	PAGE_STORE temp, pool
+	rts
+.endmacro
+	lda temp+4
+	bne @nodes
+	STORE_ID SYM_RECORDS
+@nodes:	STORE_ID SYM_NODES
+.endproc
+
+;*******************************************************************************
+; WRITE NODE BYTE
+; Writes one byte relative to a node-pool offset.
+; IN:
+;   - temp: node-pool offset
+;   - .Y: byte displacement
+;   - .A: byte to write
+.proc write_node_byte
+	PAGE_STORE temp, SYM_NODES
+	rts
+.endproc
+
+;*******************************************************************************
+; FIND FILE SLOT
+; Finds the incoming link for an existing or new ID in descending order.
+; IN:
+;   - file_id: owning file and assembled flag
+;   - id: symbol ID
+; OUT:
+;   - .C: set if the file ID is unavailable
+;   - .XY: first ID less than or equal to id, or $ffff
+;   - temp: incoming link offset
+;   - temp+4: incoming link pool
+;   - temp+2..3: preserved successor ID
+.proc find_file_slot
+	lda file_id
+	and #LABEL_FILE_MASK
+	cmp #MAX_FILES
+	bcs @done
+	jsr file_head_slot
+@find:	jsr read_file_slot
+	cpy #$ff
+	beq @found
+	cmpw id
+	bcc @found
+	beq @found
+	jsr file_next_slot
+	jmp @find
+@found:	clc
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; LINK FILE
+; Inserts the loaded symbol into its file's list in descending ID order.
+; IN:
+;   - id: symbol ID
+;   - file_id: owning file and assembled flag
+.proc link_file
+@successor = temp+2
+	jsr find_file_slot
+	bcs @done
+	stxy @successor
+
+	; point the incoming link at the inserted symbol
+	ldxy id
+	jsr write_file_slot
+
+	; point the inserted symbol at the old successor
+	ldxy id
+	jsr file_next_slot
+	ldxy @successor
+	jmp write_file_slot
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; UNLINK FILE
+; Removes the loaded symbol from its old file's list.
+; IN:
+;   - id: symbol ID
+;   - file_id: old owning file and assembled flag
+.proc unlink_file
+@successor = temp+2
+	ldxy id
+	jsr next_file_symbol
+	stxy @successor
+
+	jsr find_file_slot
+	bcs @done
+	cmpw id
+	bne @done
+
+	; advance a pending idle visit past the removed symbol
+	cmpw work_cursor
+	bne @replace
+	ldxy @successor
+	stxy work_cursor
+@replace:
+	ldxy @successor
+	jmp write_file_slot
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; LOCATED FILE
+; Selects the counter for a loaded symbol with a source location.
+; IN:
+;   - file_id: loaded symbol's file and assembled flag
+;   - lineno: loaded symbol's definition line
+; OUT:
+;   - .X: file ID when carry is clear
+;   - .C: set if the symbol has no source location
+.proc located_file
+	lda file_id
+	and #LABEL_FILE_MASK
+	tax
+	cpx #MAX_FILES
+	bcs @none
+	lda lineno
+	ora lineno+1
+	beq @none
+	clc
+	rts
+@none:	sec
+	rts
+.endproc
+
+;*******************************************************************************
+; COUNT LOCATION
+; Counts a loaded symbol's source location.
+; IN:
+;   - file_id: loaded symbol's file and assembled flag
+;   - lineno: loaded symbol's definition line
+.proc count_location
+	jsr located_file
+	bcs @done
+	DISCOVERY_LOAD located_lo
+	clc
+	adc #$01
+	DISCOVERY_STORE located_lo
+	bcc @done
+	DISCOVERY_LOAD located_hi
+	adc #$00
+	DISCOVERY_STORE located_hi
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; FORGET LOCATION
+; Removes a loaded symbol's previous source location from its file count.
+; IN:
+;   - file_id: loaded symbol's file and assembled flag
+;   - lineno: loaded symbol's definition line
+.proc forget_location
+	jsr located_file
+	bcc decrement_locations
+	rts
+.endproc
+
+;*******************************************************************************
+; DECREMENT LOCATIONS
+; Removes one live definition from its file's counter.
+; IN:
+;   - .X: source file ID
+.proc decrement_locations
+	DISCOVERY_LOAD located_lo
+	sec
+	sbc #$01
+	DISCOVERY_STORE located_lo
+	bcs @done
+	DISCOVERY_LOAD located_hi
+	sbc #$00
+	DISCOVERY_STORE located_hi
+@done:	rts
+.endproc
+
+BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
+.scope symbol_sort
+;*******************************************************************************
+; READ KEY
+; Reads a 16-bit sort key from the mapped index or in one REU transfer.
+; IN:
+;   - ptr: zero-page pointer to the index entry
+; OUT:
+;   - key: two-byte key in zero page
+.macro READ_KEY ptr, key
+.ifdef vic20
+	ldy #$00
+	LOADB_Y ptr
+	sta key
+	iny
+	LOADB_Y ptr
+	sta key+1
+.else
+	ldxy ptr
+	lda #key
+	CALL FINAL_BANK_SYMBOLS, sympage::copy_index_key
+.endif
+.endmacro
+
+;*******************************************************************************
+; INDEX
+; Updates the by-address and by-name sorting of the labels. This allows labels
+; to be looked up by their address (see lbl::by_addr), or their
+; name (see lbl::by_name)
+;
+; Code adapted from code by Vladimir Lidovski aka litwr (with help of BigEd)
+; via codebase64.org
+.proc run
+@i          = r0
+@j          = r2
+@a          = r4
+@b          = r6
+@ub         = r8
+@lb         = ra
+@tmp        = rc
+@num        = re
+@idi        = zp::tmp10
+@idj        = zp::tmp12
+@sp         = zp::tmp14
+@comparator = zp::tmp15
+@arr        = zp::util+2
+	lda __label_indexed_count+1
+	bne @index_by_addr	; > 255 labels -> sort
+	lda __label_indexed_count
+	cmp #$02
+	bcs @index_by_addr
+	clc
+	rts			; 0 or 1 labels -> nothing to sort
+
+;-------------------------------------------------------------------------------
+; index by address
+@index_by_addr:
+.ifdef vic20
+	lda #SYMBOL_INDEXES_BANK
+	sta $9ffa
+	lda #SYMBOL_INDEXES_BANK+1
+	sta $9ffc
+	ldxy #$4000
+.else
+	ldxy #label_addresses_sorted
+.endif
+	stxy @arr
+	ldxy #addr_comparator
+	jsr @index
+
+;-------------------------------------------------------------------------------
+; index by name
+@index_by_name:
+.ifdef vic20
+	lda #SYMBOL_INDEXES_BANK+2
+	sta $9ffa
+	lda #SYMBOL_INDEXES_BANK+3
+	sta $9ffc
+	ldxy #$4000
+.else
+	ldxy #label_names_sorted
+.endif
+	stxy @arr
+	ldxy #compare_names
+
+	jsr @index
+	clc
+	rts
+
+	; fall through to @index
+
+;-------------------------------------------------------------------------------
+; MAIN INDEX SUBPROC
+@index:	stxy @comparator
+
+	; @num = 2*(__label_indexed_count-1)
+	lda __label_indexed_count
+	sec
+	sbc #$01
+	sta @num
+	lda __label_indexed_count+1
+	sbc #$00
+	sta @num+1
+	asl @num
+	rol @num+1
+
+	; skip partitions for keys already in order, including all-zero addresses
+	ldxy @arr
+	stxy @i
+	add16 @num
+	stxy @ub
+	READ_KEY @i, @b
+@ordered:
+	ldxy @b
+	stxy @a
+	ldxy @i
+	add16 #$02
+	stxy @i
+	READ_KEY @i, @b
+	jsr @compare_func
+	bcc @in_order
+	bne @quicksort
+@in_order:
+	ldxy @i
+	cmpw @ub
+	bcc @ordered
+	rts
+
+@quicksort0:
+	tsx
+	cpx #16		; stack limit
+	bcs @qsok
+
+	ldx @sp
+	txs
+
+@quicksort:
+	; initialize upper bound pointer to end of array to sort
+	lda @arr
+	sta @lb
+	clc
+	adc @num
+	sta @ub
+	lda @arr+1
+	sta @lb+1
+	adc @num+1
+	sta @ub+1
+
+	tsx
+	stx @sp
+
+@qsok:	; @i = @lb
+	lda @lb
+	sta @i
+	lda @lb+1
+	sta @i+1
+
+	; @j = @ub
+	ldy @ub+1
+	sty @j+1
+	lda @ub
+	sta @j
+
+	; @tmp = (@j + @i) / 2
+	clc		; this code works only for the evenly aligned arrays
+	adc @i
+	and #$fc
+	sta @tmp
+	tya
+	adc @i+1
+	ror
+	sta @tmp+1
+	ror @tmp
+
+	; @a = array[(@j+@i) / 2]
+	READ_KEY @tmp, @a
+
+@qsloop1:
+	; @b = array[i]
+	; while (@b  > @a) { inc @i }
+	READ_KEY @i, @b
+
+	jsr @compare_func	; is @a < @b?
+	bcc @qs_l1
+	beq @qs_l1
+
+	lda #$02		; move @i to next element
+	clc
+	adc @i
+	sta @i
+	bcc @qsloop1
+	inc @i+1
+	bne @qsloop1		; branch always
+
+@qs_l1:	READ_KEY @j, @b
+	jsr @compare_func	; is @a < @b?
+	bcs @qs_l3		; if so, break
+
+	lda @j
+	sec
+	sbc #$02		; move @j to prev element
+	sta @j
+	bcs @qs_l1
+	dec @j+1
+	bne @qs_l1		; branch always
+
+@qs_l3:
+	lda @j			; compare iterators i and j
+	cmp @i
+	lda @j+1
+	sbc @i+1
+	bcc @qs_l8
+
+	; each ID array starts MAX_LABELS words after its keys
+	lda @i
+	sta @idi
+	lda @i+1
+	clc
+	adc #>(MAX_LABELS*2)
+	sta @idi+1
+	lda @j
+	sta @idj
+	lda @j+1
+	clc
+	adc #>(MAX_LABELS*2)
+	sta @idj+1
+
+	ldy #$01		; swap both bytes of each key and its ID
+@qs_l6:
+.ifdef vic20
+	SWAPB_Y @i, @j
+	SWAPB_Y @idi, @idj
+.else
+	CALL FINAL_BANK_SYMBOLS, ::sort_swap
+.endif
+
+	dey
+	bpl @qs_l6
+
+	clc
+	lda #$02
+	adc @i
+	sta @i
+	bcc :+
+	inc @i+1
+:	sec
+	lda @j
+	sbc #$02
+	sta @j
+	bcs :+
+	dec @j+1
+:	cmp @i
+	lda @j+1
+	sbc @i+1
+	bcc @qs_l8		; stop before reading past either partition end
+	jmp @qsloop1
+
+@qs_l8:	lda @lb
+	cmp @j
+	lda @lb+1
+	sbc @j+1
+	bcs @qs_l5
+
+	lda @i+1
+	pha
+	lda @i
+	pha
+	lda @ub+1
+	pha
+	lda @ub
+	pha
+	lda @j+1
+	sta @ub+1
+	lda @j
+	sta @ub
+	jsr @quicksort0
+
+	pla
+	sta @ub
+	pla
+	sta @ub+1
+	pla
+	sta @i
+	pla
+	sta @i+1
+
+@qs_l5:	lda @i
+	cmp @ub
+	lda @i+1
+	sbc @ub+1
+	bcs @done
+
+	lda @i+1
+	sta @lb+1
+	lda @i
+	sta @lb
+	jmp @qsok
+@done:  rts
+
+;-------------------------------------------------------------------------------
+@compare_func:
+	jmp (@comparator)
+
+.endproc
+
+;*******************************************************************************
+; ADDR COMPARATOR
+; Comparator for the quicksort procedure for sort-by ADDRESS.
+; IN:
+;   - @a: address of first address to compare (LHS of comparison)
+;   - @b: address of second address to compare (RHS of comparison)
+; OUT:
+;   - .C: set if the address @a >= @b
+;   - .Z: set if the values are equal
+.proc addr_comparator
+@a = r4
+@b = r6
+	lda @a+1
+	cmp @b+1
+	bne :+
+	lda @a
+	cmp @b
+:	rts
+.endproc
+
+;*******************************************************************************
+; COMPARE NAMES
+; Compares the sorter name references through the symbol pool bank.
+; IN:
+;   - r4: pivot name word offset
+;   - r6: candidate name word offset
+; OUT:
+;   - .C: set when the pivot sorts after or equals the candidate
+;   - .Z: set when the names are equal
+.proc compare_names
+	CALL FINAL_BANK_SYMBOLS, ::name_comparator
+.ifdef vic20
+	; restore the directly mapped name index after the banked comparison
+	php
+	lda #SYMBOL_INDEXES_BANK+2
+	sta $9ffa
+	lda #SYMBOL_INDEXES_BANK+3
+	sta $9ffc
+	plp
+.endif
+	rts
+.endproc
+
+.endscope
+BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
+
+;*******************************************************************************
+; NAME COMPARATOR
+; Comparator for the quicksort procedure for sort-by NAME.
+; IN:
+;   - r4: word offset of the pivot name (LHS of comparison)
+;   - r6: word offset of the candidate name (RHS of comparison)
+; OUT:
+;   - .C: set if the pivot name sorts after or equals the candidate name
+;   - .Z: set if the names are equal
+; Compare NUL-terminated names directly in the pool; no fixed-size cache.
+.proc name_comparator
+@str_a = r4
+@str_b = r6
+@b = rc
+@savey = rd
+	sty @savey
+	ldy #0
+@loop:	PAGE_LOAD @str_b, SYM_NAMES
+	sta @b
+	PAGE_LOAD @str_a, SYM_NAMES
+	cmp @b
+	bne @done
+	cmp #0
+	beq @equal
+	iny
+	bne @loop
+@equal:	sec
+@done:	php
+	ldy @savey
+	plp
+	rts
+.endproc
+
+.ifdef c64
+;*******************************************************************************
+; SORT SWAP
+; Exchanges one byte of the sort keys and their associated symbol IDs.
+; IN:
+;   - r0-r1: left key offset
+;   - r2-r3: right key offset
+;   - zp::tmp10: left ID offset
+;   - zp::tmp12: right ID offset
+;   - .Y: byte offset
+.proc sort_swap
+@left = r0
+@right = r2
+@left_id = zp::tmp10
+@right_id = zp::tmp12
+	INDEX_SWAP @left, @right
+	INDEX_SWAP @left_id, @right_id
+	rts
+.endproc
+.endif
+
+;*******************************************************************************
+; CACHE EDIT
+; Skips repeated character edits to a line whose invalidation is already queued.
+; IN:
+;   - r2: line offset
+;   - r3: preserve-line flag
+;   - r0-r1: affected line
+;   - r5: source file
+; OUT:
+;   - .Z: set for a redundant character edit
+.proc cache_edit
+@line = r0
+@offset = r2
+@preserve = r3
+@file = r5
+	lda @offset
+	ora @preserve
+	bne reset_edit_cache
+	ldxy @line
+	lda @file
+	cmp char_cache
+	bne @new
+	cmpw char_cache+1
+	beq @done
+@new:	sta char_cache
+	stxy char_cache+1
+	lda #$01
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; RESET EDIT CACHE
+; Forgets the last character edit after a line or symbol changes.
+; OUT:
+;   - .Z: clear
+.proc reset_edit_cache
+	lda #$ff
+	sta char_cache
 	rts
 .endproc

@@ -30,12 +30,26 @@ SIZEOF_LABEL       = 12
 ; Memory pool for symbol records, nodes, and indices
 .segment "SYMBOL_RECORD_STORAGE"
 .res $10 + MAX_LABELS*SIZEOF_LABEL
+.assert SYM_DISCOVERY_MACROS = $10+MAX_LABELS*SIZEOF_LABEL, error, "mac offset"
+.res MAX_MACROS*$11
+.assert SYM_FILE_NEXT_RECORDS = SYM_DISCOVERY_MACROS+MAX_MACROS*$11, error
+.res SYM_FILE_NEXT_SPLIT*2
+.res MAX_FILES*2
+.assert SYM_FILE_HEADS+MAX_FILES*2 <= $e000, error, "file heads overflow"
 .segment "SYMBOL_NODE_STORAGE"
 .res 4 + MAX_LABELS*4
 ; Stores one object-owner byte per symbol after the hash nodes.
 .assert SYM_LINK_OWNERS = 4 + MAX_LABELS*4, error, "link ownership offset"
 .res MAX_LABELS
-.assert SYM_LINK_OWNERS + MAX_LABELS <= $6000, error, "link ownership exceeds node pool"
+.assert SYM_FILE_NEXT_NODES = SYM_LINK_OWNERS+MAX_LABELS, error
+.res (MAX_LABELS-SYM_FILE_NEXT_SPLIT)*2
+.assert SYM_FILE_NEXT_NODES+(MAX_LABELS-SYM_FILE_NEXT_SPLIT)*2 <= $6000, error
+FILE_LINK_END = SYM_FILE_NEXT_NODES+(MAX_LABELS-SYM_FILE_NEXT_SPLIT)*2
+.assert <SYM_EDIT_QUEUE = 0, error
+.assert FILE_LINK_END <= SYM_EDIT_QUEUE+SYM_EDIT_SIZE, error
+.res SYM_EDIT_FILES-FILE_LINK_END
+.res MAX_FILES*2
+.assert SYM_EDIT_FILES+MAX_FILES*2 <= $6000, error
 .segment "SYMBOL_INDEX_STORAGE"
 .ifdef c64
 .res $2000		; C64 offset by $2000
@@ -64,6 +78,8 @@ page_mapping: .byte 0
 
 BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
+; VIC raster IRQs run in shared memory while BLK2 and BLK3 are remapped
+
 ;*******************************************************************************
 ; SYMBOL PAGE LOAD
 ; Read one byte from a paged pool. Use PAGE_LOAD: the two bytes following
@@ -81,7 +97,9 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - zp::bankaddr0/1, private page scratch; C64 REU transfer registers
 .proc __sympage_load
 	php
+.ifdef c64
 	sei
+.endif
 	pha
 	lda #$91
 	bne symbol_page_access	; branch always
@@ -102,7 +120,9 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - zp::bankaddr0/1, private page scratch; C64 REU transfer registers
 .proc __sympage_store
 	php
+.ifdef c64
 	sei
+.endif
 	pha
 	lda #$90
 
@@ -304,15 +324,54 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	jmp copy_symbol
 .endproc
 
+.ifdef c64
+;*******************************************************************************
+; COPY INDEX KEY
+; Reads a two-byte sort key in one REU transfer.
+; IN:
+;   - .XY: byte offset in SYM_INDEXES
+;   - .A: destination address in zero page
+; OUT:
+;   - destination: index key
+.export __sympage_copy_index_key
+.proc __sympage_copy_index_key
+	stxy zp::bankaddr1
+	sta zp::bankaddr0
+	lda #$00
+	sta zp::bankaddr0+1
+	lda #$02
+	sta page_count
+	lda #SYM_INDEXES
+	jmp copy_symbol
+.endproc
+.endif
+
+;*******************************************************************************
+; COPY EDIT
+; Reads a queued successor and its range and symbol limit in one transfer.
+; IN:
+;   - .XY: node-pool offset of the slot
+; OUT:
+;   - r6-re: next slot, prefix, end, signed delta, and symbol limit
+.export __sympage_copy_edit
+.proc __sympage_copy_edit
+	stxy zp::bankaddr1
+	ldxy #r6
+	stxy zp::bankaddr0
+	lda #SYM_EDIT_SIZE
+	sta page_count
+	lda #SYM_NODES
+	; fall through to copy_symbol
+.endproc
+
 ;*******************************************************************************
 ; COPY SYMBOL
-; Copy a record/name for the given symbol offset in the given pool (RECORDS or
-; NAMES)
+; Copies a block from a symbol pool into shared RAM.
 ; IN:
-;   - .A:            SYM_RECORDS or SYM_NAMES
-;   - zp::bankaddr1: source byte offset (RECORDS), or word offset (SYM_NAMES)
+;   - .A:            symbol pool
+;   - zp::bankaddr1: source offset (in words for SYM_NAMES, bytes otherwise)
 ;   - zp::bankaddr0: destination address to copy to (in shared RAM)
-;   - page_count:    number of bytes (12 for a record, 32 for a name)
+;   - page_count:    number of bytes to copy
 ; CLOBBERS:
 ;   - A/X/Y, zp::bankaddr1, private page scratch
 ;   - REU transfer registers (C64)
@@ -320,7 +379,9 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 @src = zp::bankaddr1
 @dst = zp::bankaddr0
 	php
+.ifdef c64
 	sei
+.endif
 	sta page_pool
 	tax
 	lda #$00

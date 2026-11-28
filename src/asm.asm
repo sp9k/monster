@@ -1802,7 +1802,7 @@ CUR_BANK .set FINAL_BANK_SYMBOLS
 @validate:
 	; pass 2: validation and symbol mapping (OBJ)
 	; make sure the label's address hasn't moved since pass 1
-	CALLMAIN lbl::find
+	CALLMAIN lbl::findvalue
 	bcs @ret		; label not found at all -> return err
 	CALLMAIN lbl::getaddr
 	cmpw zp::label_value
@@ -4251,7 +4251,7 @@ directive_align: JUMP FINAL_BANK_CTX, align_impl
 
 	; pass 1: check if the label exists (at THIS point in the source)
 	ldxy zp::line
-	CALLMAIN lbl::find
+	CALLMAIN lbl::findvalue
 	lda #$00
 	bcs :+		; label not defined
 	lda #$01

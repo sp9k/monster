@@ -2439,7 +2439,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	pla
 	tax
 	stxy other
-	CALLMAIN lbl::find		; check if symbol already defined
+	CALLMAIN lbl::findvalue		; only assembled names can conflict
 	bcs @create			; if not -> create it
 
 	stxy savedid

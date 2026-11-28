@@ -194,6 +194,9 @@ shows its name and definition as `filename:line`. Press Left/Right or H/L to swi
 
 Float constants are displayed in decimal/scientific notation.
 
+The viewer shows `?` for labels found in the source before assembly.
+Use `GD` or press Return in the viewer to jump to their definitions.
+
 If some label data does not fit on screen, a `>` is shown at the far right edge of the
 overflowing row.  Press SPACE on these rows to display an expanded modal with all its
 info for these cases.
@@ -202,7 +205,7 @@ info for these cases.
 |-----------------------------|-------------|-------------------------------------------------------------------------|
 | {c64-key}`K`                | `UP`        | moves the selection up (the list scrolls at the top row)                |
 | {c64-key}`J`                | `DOWN`      | moves the selection down (the list scrolls at the bottom row)           |
-| {c64-key}`RETURN`           | `GOTO`      | goes to the line where the selected symbol is defined (needs debug information from the last assembly) |
+| {c64-key}`RETURN`           | `GOTO`      | goes to the selected definition in the source                           |
 | {c64-key}`H` / {c64-key}`L` | `PAGE`      | switches between Values and Locations (also Left/Right)                 |
 | {c64-key}`SPACE`            | `DETAILS`   | opens full details for the selected symbol; any key returns to the list |
 | {c64-key}`F1`               | `SORT`      | toggles the sort order between alphabetical and by address              |

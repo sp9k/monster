@@ -12,6 +12,7 @@
 .include "breakpoints.inc"
 .include "codes.inc"
 .include "config.inc"
+.include "discovery.inc"
 .include "undo.inc"
 .include "viewport.inc"
 .include "copybuff.inc"
@@ -328,7 +329,7 @@ guidismissall = gui::dismissall
 	jsr use_replace_cursor
 	jsr enter_command
 
-main:	jsr key::getui
+main:	CALL FINAL_BANK_SYMBOLS, discover::get_key
 	beq @done
 	cmp #K_RETURN
 	bne :+
@@ -1333,9 +1334,8 @@ exists = * - prompts
 	bne @char
 
 @valid: ldxy zp::str0
-	CALLMAIN src::buffer_by_name
-	bcc @duplicate
-	ldxy zp::str0
+	CALL FINAL_BANK_EDIT, check_buffer_name
+	bcs @invalid
 	CALLMAIN src::name
 	CALLMAIN src::current_filename
 	CALLMAIN file::exists
@@ -1347,7 +1347,7 @@ exists = * - prompts
 	CALL FINAL_BANK_EDIT, save_new_source
 	bcs @failed
 	CALLMAIN src::current_filename
-	CALLMAIN dbgi::setfile
+	CALL FINAL_BANK_DEBUG, dbgi::name_source
 @skip:	RETURN_OK
 @cancel:
 	sec
@@ -1357,9 +1357,6 @@ exists = * - prompts
 	skw
 @syntax:
 	lda #ERR_SYNTAX_ERROR
-	skw
-@duplicate:
-	lda #ERR_BUFFER_NAME_EXISTS
 @invalid:
 	CALL FINAL_BANK_EDIT, report_errcode
 	jmp @choice
@@ -2887,57 +2884,9 @@ cancel = enter_command
 
 ;-------------------------------------------------------------------------------
 @gotodef:
-@word=r6
-@len=r8
-@label=ra
-	jsr src::pushp
-	ldxy #mem::spare
-	stxy @word
+	jmp discover::go
+@ret:	rts
 
-; get the name of the label to goto
-	jsr src::atcursor
-	jsr util::isalphanum
-	bcs :+
-@l0:	jsr src::prev
-	bcs :+
-	jsr util::isalphanum
-	bcc @l0
-
-:	lda #$00
-	sta @len
-@readword:
-	; at start of word, now read the word
-	jsr src_right
-	bcs :+
-	jsr util::isalphanum
-	bcs :+
-	ldy @len
-	sta (@word),y
-	inc @len
-	bne @readword
-
-:	jsr src::popgoto
-	ldy @len
-	beq @err		; no symbol under cursor, exit
-	lda #$00
-	sta (@word),y
-	ldxy #mem::spare
-	jsr str::toupper
-	ldxy #mem::spare
-	CALLMAIN lbl::find		; get the symbol ID, regardless of its value
-	bcs @err
-	stxy @label
-	bcc @ok
-
-@err:	jmp beep::short
-
-@ok:	jsr jumps::begin
-	ldxy @label
-	jsr dbg::gotolabel	; goto the stored definition location
-	bcs @err
-	jmp jumps::commit
-:
-@ret:	rts			; return ok
 .endproc
 
 ;*******************************************************************************
@@ -3050,13 +2999,7 @@ cancel = enter_command
 ;*******************************************************************************
 ; VIEW SYMBOLS
 ; Enters the symbol viewer
-.proc view_symbols
-	lda lbl::num
-	bne :+
-	ldxy #strings::nolabels
-	jmp report_error
-:	jmp symview::enter
-.endproc
+view_symbols = symview::open
 
 ;*******************************************************************************
 ; VIEW MACROS
@@ -3319,8 +3262,7 @@ __edit_universal_key:
 ; Begins a newline (like linedone) ALWAYS (unlike linedone, which first
 ; validates the contents of the line being completed.
 .proc force_newline
-	jsr clear_message
-	lda #K_FORCE_NEWLINE
+	lda #$01
 	jmp linedone
 .endproc
 
@@ -4060,7 +4002,7 @@ buffer8: lda #$07
 	jmp @setname
 
 @new:	ldxy @file		; restore NEW file name
-	CALLMAIN dbgi::setfile	; create a debug info mapping for the new name
+	CALL FINAL_BANK_DEBUG, dbgi::name_source
 	bcs @err
 
 @setname:
@@ -4243,11 +4185,16 @@ buffer8: lda #$07
 	; read the debug information
 	lda #$00				; no relocation
 	CALL FINAL_BANK_DEBUG, dbgi::load
-	bcs @errclose
+	bcc @remap
 
-	CALLMAIN lbl::remapfiles
+	; discard symbols whose file IDs could not be loaded
+	pha			; file IDs still refer to the failed debug load
+	CALLMAIN lbl::clr
+	pla
+	jmp @errclose
+
+@remap:	CALLMAIN lbl::remapfiles
 	bcc @done
-	bcs @errclose		; branch always
 
 	; failed to load the debug info; close the file and report the error
 @errclose:
@@ -4419,11 +4366,11 @@ SET_CUR_BANK FINAL_BANK_EDIT
 	bcs @symbolerr
 
 	; write the symbol table
-	CALLMAIN lbl::dump
+	CALL FINAL_BANK_SYMBOLS, lbl::dump_program
 	bcs @symbolerr
 
 	; write the debug information
-	CALL FINAL_BANK_DEBUG, dbgi::dump
+	CALL FINAL_BANK_DEBUG, dbgi::dump_prepared
 
 @done:	lda @file
 	jsr file::close
@@ -4640,6 +4587,7 @@ write_result = @write_result
 ; OUT:
 ;  - .C: set if file could not be loaded into a buffer
 .proc edit_load
+@handle=r8
 @file=r9
 	stxy @file
 	jsr src::check_name
@@ -4678,15 +4626,17 @@ write_result = @write_result
 	ldxy @file
 	jsr file::open_r
 	bcs @err		; failed to load file
-	tay
+	sta @handle
 	lda src::activebuff
 	pha			; original buffer, including LOG
-	tya
-	pha			; save file handle
 	jsr src::new
-	pla			; get the file handle
 	bcs @allocerr
-	pha
+
+	; name the new buffer and read its source
+	ldxy @file
+	jsr src::name		; establish the filename before discovery
+	lda @handle
+	pha			; discovery uses r8 during the read
 	jsr file::loadsrc	; load to SOURCE buff
 	pla			; restore file handle
 	php			; save load status
@@ -4698,12 +4648,6 @@ write_result = @write_result
 
 	jsr buffer_selected
 	jsr unblank
-	ldxy @file
-	jsr src::name		; name the buffer
-
-	; give the filename a debuginfo ID
-	jsr src::current_filename
-	CALLMAIN dbgi::setfile
 
 	lda #$00
 	sta zp::curx
@@ -4725,9 +4669,8 @@ write_result = @write_result
 	rts
 
 @allocerr:
-	tax
-	pla			; clean stack
-	txa
+	pla			; original buffer is still active
+	lda @handle
 	jsr file::close		; release the handle without loading any text
 	jsr unblank
 	lda #ERR_BUFFER_FULL
@@ -4789,14 +4732,17 @@ write_result = @write_result
 	bne @done
 	inx			; 2 (hint for ';')
 
-@done:	lda #0
-	sta errlog::editpending	; formatting may have marked this checked line dirty
-	txa
+@done:	txa
 	pha			; save indent hint
 
 	jsr print_current_line
 
-	pla			; restore indent hint
+	; update label locations if formatting changed the line
+	lda errlog::editpending	; formatting may have edited the definition
+	beq :+
+	CALL FINAL_BANK_SYMBOLS, discover::finish_line
+	lsr errlog::editpending	; clear the edit flag
+:	pla			; restore indent hint
 	clc
 	rts
 .endproc
@@ -4808,15 +4754,11 @@ write_result = @write_result
 ; If successful, formats the source according to the type of the assembled line
 ; (instruction, label, etc.) and creates a line/address mapping.
 ; IN:
-;  - .A: K_FORCE_NEWLINE to begin a new line even when validation fails
+;  - .A: nonzero to begin a new line even when validation fails
 .proc linedone
 @buffer=r0
-	ldx #$00		; assume the newline must be earned
-	cmp #K_FORCE_NEWLINE
-	bne :+
-	inx			; SHIFT+RETURN: advance even if the line is bad
-:	stx forcenewl
-
+	sta forcenewl
+	jsr clear_message
 	jsr is_readonly
 	bne :+
 	jmp begin_next_line	; if READONLY, just go down a line
@@ -4826,15 +4768,8 @@ write_result = @write_result
 	bcc :+
 	jmp edit_failed
 
-	; save the character at the location we're terminating in case we need
-	; to undo this operation
-:	jsr text::char_index
-	lda mem::linebuffer,y
-	pha
-	tya
-	pha
-
-	lda #$00
+	; terminate the displayed prefix at the split
+:	lda #$00
 	jsr text::putch
 
 	lda zp::curx
@@ -4846,15 +4781,19 @@ write_result = @write_result
 	jsr fmt_line
 	pha			; save indent hint (fmt::line's hint)
 	php			; save fmt_line's result
-	jsr src::down
+
+	; record labels on an invalid line when the newline is forced
+	bcc @next
+	lda forcenewl
+	beq @next
+	CALL FINAL_BANK_SYMBOLS, discover::finish_line
+@next:	jsr src::down
 	plp
 	bcc @fmt_done
 	lda forcenewl
 	beq @err		; not forced -> reject the line
 
-	pla			; cleanup
-	pla
-	pla
+	pla			; discard the validation result
 	jsr scroll_line
 	lda autoindent
 	jsr start_next_line
@@ -4862,16 +4801,8 @@ write_result = @write_result
 
 @err:	; invalid line, back up and return
 	jsr beep::short
-	pla
-	tax			; .X=error
-	pla
-	tay
-	pla
-	sta mem::linebuffer,y
-	txa
-	pha			; save error
-	jsr print_current_line
 	jsr errlog::cancel_newline ; delete the newline that was added
+	jsr refresh_line	; reload the unsplit text at the restored cursor
 
 	; Joining invalidates the temporary mapped error. Restore the prefix's
 	; result without checking the suffix that the user has not finished.
@@ -4885,12 +4816,6 @@ write_result = @write_result
 	jmp errlog::show
 
 @fmt_done:
-	pla			; get the indent hint
-	tax
-	pla			; clean stack
-	pla
-	txa
-	pha			; save the hint over scroll_line
 	jsr scroll_line
 	pla			; restore the indent hint
 
@@ -5077,8 +5002,8 @@ clear_message = text::clrinfo
 
 :	cmp #$0d
 	bne :+
-	jsr clear_message		; clear message so we can report on THIS line
-	jsr linedone		; handle RETURN
+	lda #$00		; require a valid line on RETURN
+	jsr linedone
 	jmp @done
 
 :	jsr key::isprinting
@@ -7467,10 +7392,7 @@ unblank = scr::unblank
 ;  - .A: the debug file ID of the buffer
 ;  - .C: set if the buffer is unnamed or its name isn't mapped to an ID
 .proc buffer_fileid
-	jsr src::filename
-	bcs :+				; failed to get filename
-	CALLMAIN dbgi::getfileid	; .A = id of the file
-:	rts
+	JUMP FINAL_BANK_DEBUG, dbgi::buffer_fileid
 .endproc
 
 ;*******************************************************************************
@@ -7484,10 +7406,7 @@ unblank = scr::unblank
 .proc edit_current_file
 	lda src::activebuff
 	jsr buffer_fileid
-	bcs :+			; no ID for this buffer -> return
-	jsr src::currline
-	clc
-:	rts
+	jmp src::currline	; preserves the file lookup carry
 .endproc
 
 ;*******************************************************************************
@@ -7499,9 +7418,9 @@ unblank = scr::unblank
 .proc init_log
 @name=r0
 	jsr log::new
-	bcs :-			; -> RTS
-
-	jsr log::banner
+	bcc :+
+	rts
+:	jsr log::banner
 	ldxy #strings::pass1
 	jmp print_log_banner
 .endproc

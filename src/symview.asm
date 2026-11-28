@@ -10,6 +10,7 @@
 .include "cursor.inc"
 .include "debuginfo.inc"
 .include "debug.inc"
+.include "discovery.inc"
 .include "draw.inc"
 .include "edit.inc"
 .include "errors.inc"
@@ -103,17 +104,28 @@ sort_by_addr_msg: .byte "f1 addr",0
 CUR_BANK .set FINAL_BANK_MAIN
 .endif
 ;*******************************************************************************
-; MAIN-BANK ENTRY POINT
-; Enters the symbol viewer in the bank containing its navigation code.
+; ENTER SYMBOL VIEWER
+; Opens the symbol list, including an empty list
 .export __symview_enter
+.proc __symview_enter
+	clc
+	skb			; skip the editor's empty-table check
+.endproc
 
+;*******************************************************************************
+; OPEN SYMBOL VIEWER
+; Opens the editor's symbol list or reports that it is empty
+.export __symview_open
+.proc __symview_open
+	sec
 .ifdef vic20
-__symview_enter: JUMP FINAL_BANK_VIEWERS, enter
+	JUMP FINAL_BANK_VIEWERS, enter
 .elseif .defined(CART) .and .defined(c64)
-__symview_enter: JUMP FINAL_BANK_DBGUI, enter
+	JUMP FINAL_BANK_DBGUI, enter
 .else
-__symview_enter = enter
+	jmp enter
 .endif
+.endproc
 
 .ifdef vic20
 .segment "VIEWERS"
@@ -229,6 +241,15 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 ; OUT:
 ;   - .XY: pointer to the formatted value for display
 .proc render_value
+	lda mode
+	cmp #$ff
+	bne :+
+
+	ldxy #@unknown
+	rts
+@unknown:
+	.byte "?",0
+:
 .if FP_SUPPORTED
 	lda mode
 	cmp #$02
@@ -580,7 +601,7 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 
 @next:	lda draw_row
 	jsr item_index
-	cmpw lbl::num
+	cmpw lbl::indexed_count
 	bcs @blank		; out of labels -> blank row
 	jsr get_item_impl
 	lda draw_row
@@ -669,6 +690,19 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 ; Enters the symbol viewer. Page position always refers to the first item, so
 ; switching field pages or closing details does not need to reconstruct it.
 .proc enter
+	php
+	CALL FINAL_BANK_MACROS, discover::refresh
+	CALLMAIN lbl::index
+	plp
+
+	; check for an empty list when opening from the editor
+	bcc :+
+	lda lbl::indexed_count
+	ora lbl::indexed_count+1
+	bne :+
+	ldxy #strings::nolabels
+	JUMP FINAL_BANK_EDIT, alert::show
+:
 .ifdef vic20
 	CALLMAIN scr::savebuf
 .else
@@ -817,8 +851,8 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	jmp @redraw
 
 @details:
-	lda lbl::num
-	ora lbl::num+1
+	lda lbl::indexed_count
+	ora lbl::indexed_count+1
 	jeq @menu
 .ifdef vic20
 	CALLMAIN scr::blank
@@ -836,7 +870,7 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	clc
 	adc #$01
 	jsr item_index_here
-	cmpw lbl::num
+	cmpw lbl::indexed_count
 	jcs @menu
 	inc selection
 	lda selection
@@ -867,8 +901,8 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	jmp @redraw
 
 @select:
-	lda lbl::num
-	ora lbl::num+1
+	lda lbl::indexed_count
+	ora lbl::indexed_count+1
 	jeq @quit
 .ifdef vic20
 	CALLMAIN scr::blank

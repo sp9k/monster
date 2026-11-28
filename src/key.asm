@@ -1,3 +1,5 @@
+.include "ram.inc"
+.import __label_poll
 .include "errors.inc"
 .include "edit.inc"
 .include "runtime.inc"
@@ -140,17 +142,13 @@ __key_restore_pending: .byte 0
 
 ;*******************************************************************************
 ; GET UI
-; Reads input for the active UI (window or editor).
+; Reads UI input when the symbol update queue has room
+; OUT:
+;   - .A: UI key, or zero if no key was read
+;   - .Z: set if no key was read
 .export __key_getui
 .proc __key_getui
-	jsr __key_getch
-	ldx __key_restore_pending	; did user request editor restoration?
-	beq @done			; if not, that's it
-
-	lda #K_RESTORE
-	sta __key_raw
-@done:	cmp #$00
-	rts
+	JUMP FINAL_BANK_SYMBOLS, __label_poll
 .endproc
 
 ;*******************************************************************************

@@ -2393,7 +2393,7 @@ fnames:
 @get_id:
 	; if not verifying (e.g. in pass 2), label ID is final; try to get it
 	ldxy zp::line
-	CALLMAIN lbl::find
+	CALLMAIN lbl::findvalue
 	bcc :+
 
 	; failed to lookup symbol ID, check if verifying or pass 1

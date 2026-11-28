@@ -125,6 +125,7 @@ readbuf: .res READ_CHUNK
 ;  - .A: the character to insert
 ; OUT:
 ;  - .C: set if the character could not be inserted (buffer full)
+;  - .A: accepted byte (LF normalized to CR), zero if filtered, or error
 .export __src_insert_on_load
 .proc __src_insert_on_load
 	cmp #$0a
@@ -138,9 +139,9 @@ readbuf: .res READ_CHUNK
 :	cmp #$09
 	beq @store
 	cmp #$20
-	bcc @done
+	bcc @ignored
 	cmp #$80
-	bcs @done		; not displayable, don't insert
+	bcs @ignored		; not displayable, don't insert
 
 @store:	; make sure there is room for the character
 	ldy end+1
@@ -158,6 +159,10 @@ readbuf: .res READ_CHUNK
 	STOREB end
 	incw end
 @done:	RETURN_OK
+
+@ignored:
+	lda #$00
+	RETURN_OK
 
 @full:	RETURN_ERR ERR_BUFFER_FULL
 .endproc
@@ -201,8 +206,8 @@ readbuf: .res READ_CHUNK
 	lda #ERR_BUFFER_FULL
 	rts
 
-@ins:	jsr __src_mark_dirty	; the gap has room for the character
-	pla
+@ins:	pla
+	jsr __src_mark_dirty	; the gap has room for the character
 	ldy cursorzp+1
 	bmi @done	; out of range
 
@@ -214,7 +219,7 @@ readbuf: .res READ_CHUNK
 	cmp #$0d
 	bne @insdone
 	incw line
-	jsr on_line_inserted
+	jsr errlog::inserted
 	incw lines
 	lda #$ff
 	sta zp::srcx		; reset cursor "column"
@@ -466,17 +471,6 @@ readbuf: .res READ_CHUNK
 .endproc
 
 ;*******************************************************************************
-; ON LINE INSERTED
-; Callback to handle a line insertion. Various state needs to be shifted when
-; this occurs (breakpoints, etc.)
-.proc on_line_inserted
-	; TODO: shift debug info line programs after the current line
-
-	CALLMAIN errlog::inserted
-	rts
-.endproc
-
-;*******************************************************************************
 ; ATCURSOR
 ; Returns the character at the cursor position.
 ; OUT:
@@ -559,6 +553,8 @@ readbuf: .res READ_CHUNK
 ; IN:
 ;   - .A: maximum characters
 ;   - .XY: destination to read to
+; OUT:
+;   - .Y: count of bytes read, excluding the terminator
 .export __src_readspan
 .proc __src_readspan
 @limit=zp::banktmp
@@ -569,7 +565,13 @@ readbuf: .res READ_CHUNK
 @count=srctmp+3
 	sta @limit
 	stxy @dst
-	ldxy poststartzp
+	tay
+	bne :+
+	sta (@dst),y		; an empty span still has a terminator
+	RETURN_OK
+
+	; start the read just past the editing gap
+:	ldxy poststartzp
 	stxy @src
 	ldxy end
 	stxy @end

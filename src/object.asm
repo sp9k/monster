@@ -685,7 +685,7 @@ __obj_split_fragment:
 	cmp #MAX_EXPORTS
 	bcs @toomany
 
-	CALLMAIN lbl::find		; look up the label by name
+	CALLMAIN lbl::findvalue		; look up the label by name
 	bcs @ret			; not found -> err
 
 	txa
@@ -1296,17 +1296,27 @@ __obj_split_fragment:
 	sta numlocals
 	sta numlocals+1
 
-	iszero lbl::num
-	beq @done			; no symbols
+@l0:	ldxy @id
+	cmpw lbl::num
+	beq @done
 
-@l0:	; check if the label is already dumped as an export and skip it if so
-	jsr @isexport
+	; skip symbol IDs already written as exports
+	ldx numexports
+	beq @segment
+@export:
+	lda @id+1
+	cmp export_label_idshi-1,x
+	bne :+
+	lda @id
+	cmp export_label_idslo-1,x
 	beq @next
-
+:	dex
+	bne @export
+@segment:
 	; check if label was dumped as IMPORT (segment is UNDEF)
 	ldxy @id
 	CALLMAIN lbl::getsegment	; get SEGMENT id
-	cmp #SEG_UNDEF
+	bcs @next
 	beq @next
 
 	; get the symbol name by looking up its label ID
@@ -1338,32 +1348,9 @@ __obj_split_fragment:
 	bcs @ret
 
 @next:	incw @id
-	ldxy @id
-	cmpw lbl::num
-	bne @l0
-
+	jmp @l0
 @done:	clc
 @ret:	rts
-
-;-------------------------------------------------------------------------------
-; check if the given label ID is an EXPORT, in which case we don't need to dump
-; it
-@isexport:
-	ldx numexports
-	beq @notexport
-
-@l1:	lda @id+1
-	cmp export_label_idshi-1,x	; get LSB of index for symbol
-	bne :+
-	lda @id
-	cmp export_label_idslo-1,x	; get MSB of index for symbol
-	beq @isexport_done
-:	dex
-	bne @l1
-@notexport:
-	lda #$ff			; flag NOT export
-@isexport_done:
-	rts
 .endproc
 
 ;*******************************************************************************
@@ -1708,7 +1695,7 @@ __obj_split_fragment:
 ;   - .C: set on error
 .export __obj_dump
 .proc __obj_dump
-	CALL FINAL_BANK_DEBUG, dbgi::preparefiles
+	CALL FINAL_BANK_DEBUG, dbgi::prepare_object_files
 	CALL FINAL_BANK_DEBUG, dbgi::dumpfiles
 	; write the main OBJ header
 	lda numsegments			; # of segments
@@ -1741,7 +1728,7 @@ __obj_split_fragment:
 	jsr dump_segment_tables
 
 	; lastly, write the debug info for the object file
-	CALL FINAL_BANK_DEBUG, dbgi::dump
+	CALL FINAL_BANK_DEBUG, dbgi::dump_prepared
 
 	RETURN_OK
 @ret:	rts
@@ -2450,7 +2437,7 @@ __obj_get_fragment_run_base = get_fragment_run_base
 	sta zp::label_mode
 
 	ldxy #@namebuff
-	CALLMAIN lbl::find			; was label already added?
+	CALLMAIN lbl::findvalue			; was label already added?
 	bcs @add				; if no -> add it
 
 	; validate: does address mode match existing symbol?
@@ -2494,7 +2481,7 @@ __obj_get_fragment_run_base = get_fragment_run_base
 	bcs @ret
 
 	ldxy #@namebuff
-	CALLMAIN lbl::find			; was label already added?
+	CALLMAIN lbl::findvalue			; was label already added?
 	bcs @add				; no -> add it
 
 	; validate: is segment SEG_UNDEF (previously added as an IMPORT)?
@@ -2538,7 +2525,7 @@ __obj_get_fragment_run_base = get_fragment_run_base
 	cmp #$00
 	beq @cont
 	iny
-	cpy #$ff		; room for the object-local prefix and terminator
+	cpy #MAX_LABEL_LEN+1	; prefix is separate from the source name
 	bcc :-
 	RETURN_ERR ERR_LABEL_TOO_LONG	; corrupt object file
 
@@ -2720,7 +2707,7 @@ __obj_get_fragment_run_base = get_fragment_run_base
 @mapimport:
 	; look up the import's fully resolved address by its name
 	ldxy #@namebuff
-	CALLMAIN lbl::find	; find label ID by name
+	CALLMAIN lbl::findvalue	; find label ID by name
 	bcs @ret
 	stxy @symid		; save the label id
 

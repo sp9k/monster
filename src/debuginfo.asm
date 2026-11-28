@@ -5,9 +5,14 @@
 ; Refer to docs/debug-info.md for more information about the format of the
 ; debug information
 ;*******************************************************************************
+.import __src_file_cache_tag
+.import __working_depth
+.include "source.inc"
+.include "strings.inc"
 .include "errors.inc"
 .include "kernal.inc"
 .include "labels.inc"
+.include "symbolpagesconst.inc"
 .include "linker.inc"
 .include "macros.inc"
 .include "object.inc"
@@ -154,11 +159,13 @@ __debug_global_file   = global_file
 .segment "DEBUGINFO_VARS"
 
 ;*******************************************************************************
+cached_id: .byte $00	; debug file ID for __src_file_cache_tag
 numblocks:  .byte 0	; number of blocks that we have debug info for
 block_open: .byte 0	; if !0, we are creating a block, when this is set
 			; creating a new block will first close the open one
 
-; file table (stored as table of 0-terminated filenames)
+; named slots hold a filename; empty slots use byte one for buffer ID plus one
+; two zero bytes mark a released slot
 .export __debug_filenames
 __debug_filenames:
 filenames: .res MAX_FILES * MAX_FILENAME_LEN
@@ -188,6 +195,8 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 ; assemblies because they are stored externally (e.g. breakpoints)
 .proc initonce
 	lda #$00
+	sta __working_depth
+	sta __src_file_cache_tag
 	sta numfiles	; clear the file table
 	; fall through to init
 .endproc
@@ -768,6 +777,215 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 .endproc
 
 ;*******************************************************************************
+; BUFFER FILE ID
+; Looks up the file ID for a named buffer and caches the result.
+; IN:
+;   - .A: source buffer ID
+; OUT:
+;   - .A: debug file ID, or $ff when unmapped
+;   - .C: set for an unmapped buffer
+.export __debug_buffer_fileid
+.proc __debug_buffer_fileid
+	jsr __debug_edit_fileid
+	bit __src_file_cache_tag
+	bpl @done
+	lda #$ff
+	sec
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; DISCOVERY FILE ID
+; Finds or assigns a file ID for the current source buffer
+; IN:
+;   - .A: current source buffer ID
+; OUT:
+;   - .A: file ID on success
+;   - .C: set for an unavailable buffer or a full file table
+.export __debug_discovery_fileid
+.proc __debug_discovery_fileid
+	cmp #MAX_SOURCES
+	bcs @done
+	jsr __debug_edit_fileid
+	bcc @done
+
+	; register the buffer name and restore the current debug file
+	CALLMAIN src::current_filename
+	bcs @scratch
+	lda file
+	pha
+	jsr __debug_name_source
+	tax
+	pla
+	sta file
+	txa
+	rts
+
+	; claim an empty file slot for the unnamed buffer
+@scratch:
+	lda #$00
+	jsr find_unnamed
+	cmp #MAX_FILES
+	bcs @done
+	pha
+	ldy #$00
+	tya
+	sta (zp::str0),y	; an unnamed owner has no disk filename
+	iny
+	ldx src::activebuff
+	inx
+	txa
+	sta (zp::str0),y	; second byte identifies the live buffer
+	pla
+	sta cached_id
+	jmp claim_file
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; EDIT FILE ID
+; Looks up the file ID already assigned to a buffer
+; IN:
+;   - .A: source buffer ID
+; OUT:
+;   - .A: file ID or $ff if unmapped
+;   - .C: set if unmapped
+.export __debug_edit_fileid
+.proc __debug_edit_fileid
+	tax
+	inx
+	txa
+	eor __src_file_cache_tag
+	and #$7f
+	beq @cached
+
+	; look up the file ID for the newly selected buffer
+	stx __src_file_cache_tag
+	dex
+	txa
+	CALLMAIN __src_get_filename
+	bcc @named
+
+	; bit seven keeps unnamed buffers out of filename-only lookups
+	lda __src_file_cache_tag
+	tay
+	ora #$80
+	sta __src_file_cache_tag
+	tya
+	jsr find_unnamed
+	bcc @store
+	bcs @missing
+@named:	jsr get_fileid
+	bcc @store
+@missing:
+	lda #$ff
+@store:	sta cached_id
+@cached:
+	lda cached_id
+	cmp #$ff
+	rts
+.endproc
+
+;*******************************************************************************
+; SCRATCH BUFFER
+; Finds the open unnamed buffer with the given file ID
+; IN:
+;   - .A: file ID
+; OUT:
+;   - .A: original file ID
+;   - .X: buffer ID if found
+;   - .C: set if the file has no unnamed buffer
+.export __debug_scratch_buffer
+.proc __debug_scratch_buffer
+	jsr get_filename_addr
+	bcs @done
+	stxy zp::str0
+	pha
+
+	; read the buffer number from a slot with an empty filename
+	ldy #$00
+	lda (zp::str0),y
+	bne @named
+	iny
+	lda (zp::str0),y
+	beq @named
+	tax
+	dex
+	pla
+	clc
+	rts
+@named:	pla
+	sec
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; CLOSE SOURCE
+; Clears locations for a closed unnamed buffer and renumbers later buffers
+; IN:
+;   - src::activebuff: buffer being closed
+.export __debug_close_source
+.proc __debug_close_source
+	lda #$00
+	sta __src_file_cache_tag
+@next:	cmp numfiles
+	bcs @done
+	jsr __debug_scratch_buffer
+	bcs @advance
+	cpx src::activebuff
+	bcc @advance
+	bne @shift
+
+	; release the closed buffer's slot and clear its label locations
+	pha
+	tax
+	lda #$00
+	ldy #$01
+	sta (zp::str0),y
+	txa
+	CALLMAIN lbl::invalidate_file
+	jmp @resume
+
+	; adjust the tag for each buffer after the closed one
+@shift:	pha
+	txa			; compacted buffer's new index plus one
+	ldy #$01
+	sta (zp::str0),y
+@resume:
+	pla
+@advance:
+	clc
+	adc #$01
+	bne @next
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; NAME SOURCE
+; Records the filename for a newly named buffer
+; IN:
+;   - .XY: filename in MAIN
+;   - src::activebuff: buffer being named
+; OUT:
+;   - .A: file ID or error code
+;   - .C: set on error
+.export __debug_name_source
+.proc __debug_name_source
+	stxy zp::str2
+	ldx src::activebuff
+	inx
+	txa
+	jsr find_unnamed
+	ldxy zp::str2
+	bcs @new
+	jsr rename_file
+	bcs @done
+	sta file
+@done:	rts
+@new:	jmp set_file
+.endproc
+
+;*******************************************************************************
 ; GET FILEID
 ; Returns the ID for the given file name by looking it up in the file table
 ; IN:
@@ -813,8 +1031,9 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	bne @l0
 
 @notfound:
+	lda #$00
+	jsr find_unnamed	; return the ID a new file would receive
 	ldxy @filename	; restore .XY
-	lda numfiles	; .A = the ID the file would be assigned if added
 	sec		; not found
 	rts
 .endproc
@@ -864,23 +1083,39 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 ;  - .XY: address of filename for the given file ID
 ;  - .C:  set if there is no filename for the given file (XY will STILL
 ;         point to the address the filename WOULD exist at)
-.ifndef vic20
-get_filename = get_filename_addr
-.else
 .proc get_filename
 @buff=$140
 	jsr get_filename_addr
 	bcs @done
 	stxy zp::bankaddr0
+	ldy #$00
+	lda (zp::bankaddr0),y
+	bne @named
+	iny
+	lda (zp::bankaddr0),y
+	beq @missing
+	ldxy #strings::noname
+.ifdef vic20
+	stxy zp::bankaddr0
+	lda #FINAL_BANK_MAIN
+	bne @copy
+@named:	lda #FINAL_BANK_DEBUG
+@copy:
 	ldxy #@buff
 	stxy zp::bankaddr1
-	lda #FINAL_BANK_DEBUG	; copy from DEBUG bank
 	jsr ram::copyline	; copy the filename to a buffer in shared RAM
 	ldxy #@buff
+.else
+	clc
+	rts
+@named:	ldxy zp::bankaddr0
+.endif
 	clc
 @done:	rts
+@missing:
+	sec
+	rts
 .endproc
-.endif
 
 ;*******************************************************************************
 ; SET SEG ID
@@ -916,23 +1151,75 @@ get_filename = get_filename_addr
 ; SET NAME
 ; Adds a new entry to the file table with the given filename
 ; IN:
+;   - .A:  available ID returned by get_fileid
 ;   - .XY: the filename to add to the file table
 ; OUT:
 ;   - .A: the ID assigned to the new file
 ;   - .C: set if the file table is full or the filename is empty or too long
 .proc set_name
-	lda numfiles		; the ID for the new entry
-	cmp #MAX_FILES		; is the file table full?
-	bcs @toomany		; if so -> error
-	jsr write_name		; write the name to the new entry's slot
-	bcs @err		; -> error (invalid filename)
-	lda numfiles		; get ID of new file
-	inc numfiles
-	RETURN_OK
-
-@toomany:
+	cmp #MAX_FILES
+	bcc :+
 	RETURN_ERR ERR_MAX_FILES_EXCEEDED
+:	pha
+	jsr write_name		; write the name to the new entry's slot
+	bcc @claim
+	tax
+	pla
+	txa
 @err:	rts
+@claim:	pla
+	; fall through to claim_file
+.endproc
+
+;*******************************************************************************
+; CLAIM FILE
+; Increases the file count if this ID extends the table
+; IN:
+;   - .A: allocated file ID
+; OUT:
+;   - .A: allocated file ID
+;   - .C: clear
+.proc claim_file
+	cmp numfiles
+	bne @done
+	inc numfiles
+@done:	clc
+	rts
+.endproc
+
+;*******************************************************************************
+; FIND UNNAMED
+; Finds a directory slot with an empty filename and the given buffer tag
+; IN:
+;   - .A: buffer number plus one, or zero for a released slot
+; OUT:
+;   - .A:       matching ID, or the next unused ID
+;   - zp::str0: address of the slot
+;   - .C:       set if there was no match
+.proc find_unnamed
+@tag = debugtmp
+	sta @tag
+	lda #$00
+@next:
+	jsr get_filename_addr
+	stxy zp::str0
+	tax
+	bcs @end
+
+	; match the empty filename and its buffer tag
+	ldy #$00
+	lda (zp::str0),y
+	bne @used
+	iny
+	lda (zp::str0),y
+	cmp @tag
+	beq @found
+@used:	inx
+	txa
+	bne @next
+@found:	clc
+@end:	txa
+	rts
 .endproc
 
 ;*******************************************************************************
@@ -995,6 +1282,9 @@ get_filename = get_filename_addr
 	; make sure the filename (and terminating 0) fits in the file table
 	cmp #MAX_FILENAME_LEN
 	bcs @invalid
+
+	ldx #$00
+	stx __src_file_cache_tag	; debug names are about to change
 
 .ifdef vic20
 	; bytes to copy = strlen(@filename)+1
@@ -1260,9 +1550,29 @@ get_filename = get_filename_addr
 ;  - .A/.X/.Y
 ;  - r2, r6, r8
 .proc prepare_files
+	lda #$00
+	beq prepare_file_map
+.endproc
+
+;*******************************************************************************
+; PREPARE OBJECT FILES
+; Maps source files referenced by debug blocks and resolved symbols
+.export __debug_prepare_object_files
+.proc __debug_prepare_object_files
+	lda #$01
+	; fall through to prepare_file_map
+.endproc
+
+;*******************************************************************************
+; PREPARE FILE MAP
+; Assigns local file IDs to the sources needed by a symbol dump
+; IN:
+;   - .A: zero for all live symbols or nonzero for resolved symbols
+.proc prepare_file_map
 @dbgi=r2
 @cnt=r6
 @symbol=r8
+	pha
 	lda #$00
 	sta numobjfiles
 	ldx numblocks
@@ -1294,19 +1604,35 @@ get_filename = get_filename_addr
 	ldxy @symbol
 	cmpw lbl::num
 	beq @done
+
+	; skip unresolved symbols when building an object file map
+	pla
+	pha
+	beq @location
+	CALLMAIN lbl::getsegment
+	bcs @next_symbol
+	cmp #SEG_UNDEF
+	beq @next_symbol
+	ldxy @symbol
+@location:
 	CALLMAIN lbl::get_line
 	cpx #$00
 	bne @symbol_file
 	cpy #$00
 	beq @next_symbol
+
+	; add only named source files to the saved map
 @symbol_file:
 	cmp numfiles
 	bcs @next_symbol
+	jsr __debug_scratch_buffer
+	bcc @next_symbol
 	jsr map_objfile
 @next_symbol:
 	incw @symbol
 	jmp @symbol_loop
-@done:	rts
+@done:	pla
+	rts
 .endproc
 
 ;*******************************************************************************
@@ -1355,11 +1681,23 @@ get_filename = get_filename_addr
 ; Dumps the debug info in memory to the open file
 .export __debuginfo_dump
 .proc __debuginfo_dump
+	jsr prepare_files
+	; fall through to __debug_dump_prepared
+.endproc
+
+;*******************************************************************************
+; DUMP PREPARED
+; Writes debug information with the file map used by the symbol records
+; IN:
+;   - output channel: open destination file
+; OUT:
+;   - .C: set on error
+.export __debug_dump_prepared
+.proc __debug_dump_prepared
 @name=r0
 @dbgi=r2
 @progstart=r4
 @cnt=r6
-	jsr prepare_files
 	jsr dump_files
 
 ;-------------------------------------------------------------------------------
@@ -1491,10 +1829,48 @@ get_filename = get_filename_addr
 	cpx numobjfiles
 	bne :-
 @missing:
-	lda #$00		; no source location -> default to local id 0
+	lda #$00
 	rts
 @found:	txa
 	rts
+.endproc
+
+;*******************************************************************************
+; DUMP SYMBOL FILE
+; Writes the object-local file byte or an empty location for an unnamed buffer
+; IN:
+;   - .A: file ID and assembled flag
+;   - .Y: file offset within the record
+; OUT:
+;   - .Y: offset of the last byte written
+.export __debug_dump_symbol_file
+.proc __debug_dump_symbol_file
+	sty debugtmp
+	pha
+	and #LABEL_FILE_MASK
+	jsr __debug_scratch_buffer
+	ldy debugtmp
+	bcc @unnamed
+
+	; combine the local file ID with the assembled flag
+	jsr local_objfile
+	sta zp::label_fileid
+	pla
+	and #LABEL_ASSEMBLED
+	ora zp::label_fileid
+	jmp krn::chrout
+
+	; write a zero file ID and line number for an unnamed buffer
+@unnamed:
+	pla
+	and #LABEL_ASSEMBLED
+	jsr krn::chrout
+	iny
+	lda #$00
+	jsr krn::chrout
+	iny
+	lda #$00
+	jmp krn::chrout
 .endproc
 
 ;*******************************************************************************

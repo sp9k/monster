@@ -1444,6 +1444,13 @@ __debug_step:
 ; OUT:
 ;  - .C: set if the file couldn't be opened
 .proc loadfile
+	CALL FINAL_BANK_DEBUG, dbgi::scratch_buffer
+	bcs @named
+	txa
+	JUMPMAIN edit::gotobuffer
+
+	; open the source file for a named buffer
+@named:
 	CALLMAIN dbgi::get_filename
 	bcc :+
 	rts
