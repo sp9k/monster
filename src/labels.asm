@@ -4,10 +4,9 @@
 ;
 ; ------------------------------------------------------------------------------
 ; LABELS OVERVIEW
-; Labels map a text string to an address in memory.  They can be looked up
-; by address or name.  They are stored in a sorted list to enable efficient
-; alphabetic retrieval and are also indexed by address (value) to allow for
-; efficient retrieval by address.
+; The hash table resolves exact names. The alphabetical index contains the IDs
+; of live labels and is updated as definitions change. The address index is
+; rebuilt when sorted addresses are requested after a change.
 ;
 ; The buckets, scopes, and anonymous labels are stored in the SYMBOLS bank.
 ; Records, hash-chain nodes, indexes and names are stored in a separate
@@ -227,6 +226,12 @@ label_addresses_sorted_ids = label_addresses_sorted + MAX_LABELS*2
 label_names_sorted         = label_addresses_sorted_ids + MAX_LABELS*2
 label_names_sorted_ids     = label_names_sorted + MAX_LABELS*2
 
+.ifdef vic20
+ALPHA_BANK = FINAL_BANK_VIEWERS
+.else
+ALPHA_BANK = FINAL_BANK_DBGUI
+.endif
+
 .export labels, label_nodes, label_names_sorted
 
 .segment "LABEL_BSS"
@@ -282,7 +287,7 @@ __label_anon_cursor: .word 0	; next source-order anonymous label in object pass 
 scopesp:   .byte 0		; offset of next free scope (0 = no scope)
 name_full: .byte 0		; all 128 KiB of name storage allocated
 name_top:  .word 0		; word offset of the next free name-pool entry
-indexes_dirty: .byte $00
+address_index_dirty: .byte $00
 labelvars_size=*-labelvars
 
 .pushseg
@@ -1191,14 +1196,17 @@ __label_find_exact = find_exact
 
 ;*******************************************************************************
 ; WRITE ADDR
-; Records the assembled value and marks the sorted indexes for rebuilding.
+; Records the assembled value and invalidates the address index.
 ; IN:
 ;   - id: symbol ID
 ;   - zp::label_value: new address
 ;   - zp::label_segmentid: segment
 ;   - zp::label_mode: addressing mode
 .proc write_addr
-	lda file_id
+	jsr live_record
+	bne :+
+	jsr insert_name
+:	lda file_id
 	ora #LABEL_ASSEMBLED
 	sta file_id
 	ldy #LABEL_FILE
@@ -1208,7 +1216,7 @@ __label_find_exact = find_exact
 
 ;*******************************************************************************
 ; STORE VALUE
-; Stores the value, segment and addressing mode and marks the indexes dirty.
+; Stores the value, segment and addressing mode and invalidates address order.
 ; IN:
 ;   - label: record offset
 ;   - zp::label_value: value to store
@@ -1233,9 +1241,9 @@ __label_find_exact = find_exact
 	lda zp::label_value+1
 	PAGE_STORE label, SYM_RECORDS
 
-	; rebuild sorted keys on the next indexed read
+	; rebuild address keys on the next address-index read
 	lda #$01
-	sta indexes_dirty
+	sta address_index_dirty
 	RETURN_OK
 .endproc
 
@@ -1407,6 +1415,10 @@ __label_find_exact = find_exact
 	jsr getlist		; load relevant list from the label's hash
 	jsr listappend		; append node to that list
 
+	jsr live_record
+	beq :+
+	jsr insert_name
+:
 	; extend the symbol table only when the ID is new
 	ldxy id
 	cmpw __label_num
@@ -1628,7 +1640,7 @@ __label_find_exact = find_exact
 	bne @name
 @finished:
 	lda #$01
-	sta indexes_dirty
+	sta address_index_dirty
 	lsr
 	sta retired
 	ldx #$00
@@ -2154,6 +2166,7 @@ __label_find_exact = find_exact
 @name = r0
 @dest = r2
 	ldxy name_top
+	stxy name
 	stxy @dest
 	ldy #LABEL_NAME
 	txa
@@ -2265,7 +2278,6 @@ __label_find_exact = find_exact
 ; OUT:
 ;  - .XY: the ID of the label at the given alphabetical index
 .proc id_by_alpha_index
-	jsr ensure_index
 	lda #>label_names_sorted_ids
 	jmp read_index_id
 .endproc
@@ -2579,7 +2591,13 @@ __label_find_exact = find_exact
 ;   - label_fileid: file ID of the symbol
 ;   - label_lineno: line number for the symbol
 .proc set_location
-	jsr forget_location
+	jsr live_record
+	bne :+
+	lda zp::label_lineno
+	ora zp::label_lineno+1
+	beq :+
+	jsr insert_name			; a retired definition is live again
+:	jsr forget_location
 
 	; detach an existing symbol before assigning it to another file
 	lda file_id
@@ -2710,14 +2728,14 @@ same_file:
 
 ;*******************************************************************************
 ; INDEX
-; Sorts symbol IDs by address and by name.
+; Rebuilds the address index when its keys or membership have changed.
 ; OUT:
 ;   - .C: clear
 .proc index
 	jsr flush_edits
 @slot = r4
 @idx = r6
-	lda indexes_dirty
+	lda address_index_dirty
 	jeq @done
 	lda __label_num+1
 	bne @busy
@@ -2731,11 +2749,12 @@ same_file:
 	rts
 
 @build:	lda #$00
-	sta indexes_dirty
+	sta address_index_dirty
 	sta @slot
 	sta @slot+1
-	sta __label_indexed_count
-	sta __label_indexed_count+1
+	sta @idx
+	lda #>label_addresses_sorted
+	sta @idx+1
 	ldxy #$ffff
 	stxy zero_id
 
@@ -2759,23 +2778,13 @@ same_file:
 	ldxy @slot
 	stxy zero_id
 
-	; add the address, name and matching IDs to the sort tables
-@keys:	lda __label_indexed_count
-	asl
-	sta @idx
-	lda __label_indexed_count+1
-	rol
-	adc #>label_addresses_sorted
-	sta @idx+1
-	ldxy addr
+	; write this address and ID to their parallel arrays
+@keys:	ldxy addr
 	jsr @put
 	ldxy @slot
 	jsr @put
-	ldxy name
-	jsr @put
-	ldxy @slot
-	jsr @put
-	incw __label_indexed_count
+	incw @idx
+	incw @idx
 @advance:
 	incw @slot
 	jmp @next
@@ -2783,29 +2792,29 @@ same_file:
 @done:	clc
 	rts
 
-; write .XY to the current index slot and select the next parallel array
+; write .XY to the current index slot
 @put:	tya
 	ldy #$01
 	PAGE_STORE @idx, SYM_INDEXES
 	txa
 	dey
 	PAGE_STORE @idx, SYM_INDEXES
+	; toggle between corresponding words in the address and ID arrays
 	lda @idx+1
-	clc
-	adc #>(MAX_LABELS*2)
+	eor #>(label_addresses_sorted ^ label_addresses_sorted_ids)
 	sta @idx+1
 	rts
 .endproc
 
 ;*******************************************************************************
 ; ENSURE INDEX
-; Rebuilds the sorted indexes if needed.
+; Rebuilds the address index if needed.
 ; IN:
 ;   - .XY: requested address or index
 ; OUT:
 ;   - .XY: preserved
 .proc ensure_index
-	lda indexes_dirty
+	lda address_index_dirty
 	beq @done
 
 	; save the requested index and scratch registers across the sort
@@ -2833,13 +2842,13 @@ same_file:
 .endproc
 
 ;*******************************************************************************
-; LOAD LABEL
-; Loads the label pointers for the label of the given ID
+; RECORD POINTER
+; Computes the byte offset of a symbol record.
 ; IN:
-;   - .XY: id of the label to get the data for
-; OUT
-;   - label, flags, hash, addr, id, name: values for the requested label
-.proc loadlabel
+;  - .XY: symbol ID
+; OUT:
+;  - label: record offset
+.proc record_pointer
 @tmp=temp
 	; get address of the label data to (*SIZEOF_LABEL)
 	stxy label
@@ -2869,7 +2878,18 @@ same_file:
 	adc #>labels
 	sta label+1
 
-	; load the complete record into its matching zero-page fields
+	rts
+.endproc
+
+;*******************************************************************************
+; LOAD LABEL
+; Loads the label pointers for the label of the given ID
+; IN:
+;   - .XY: id of the label to get the data for
+; OUT
+;   - label, flags, hash, addr, id, name: values for the requested label
+.proc loadlabel
+	jsr record_pointer
 	; fall through to read_label
 .endproc
 
@@ -3418,8 +3438,10 @@ same_file:
 	cmpw id
 	bne @bad_id
 	jsr live_record
-	bne :+
-	lda #$01
+	beq @dead
+	jsr insert_name
+	jmp :+
+@dead:	lda #$01
 	sta retired
 
 	; rebuild the file's location count and symbol list
@@ -3435,7 +3457,7 @@ same_file:
 	jmp @rebuild
 
 @loaded:	lda #$01
-	sta indexes_dirty	; defer sorting until the first indexed read
+	sta address_index_dirty	; defer the address sort until needed
 	RETURN_OK
 
 ;-------------------------------------------------------------------------------
@@ -4199,6 +4221,7 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 ;*******************************************************************************
 ; FLUSH EDITS
 ; Applies all pending line edits before saving or remapping the symbol table.
+.export __label_flush_edits = flush_edits
 .proc flush_edits
 	jsr enqueue_edit
 @loop:	lda edit_jobs
@@ -4428,11 +4451,10 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 .proc store_line
 	bit file_id
 	bmi @write
-	lda #$01
-	sta indexes_dirty
 	lda lineno
 	ora lineno+1
 	bne @write
+	jsr remove_name
 	lda #$01
 	sta retired
 @write:	ldy #LABEL_LINE
@@ -4847,9 +4869,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 
 ;*******************************************************************************
 ; INDEX
-; Updates the by-address and by-name sorting of the labels. This allows labels
-; to be looked up by their address (see lbl::by_addr), or their
-; name (see lbl::by_name)
+; Sorts address keys and their corresponding symbol IDs.
 ;
 ; Code adapted from code by Vladimir Lidovski aka litwr (with help of BigEd)
 ; via codebase64.org
@@ -4865,7 +4885,6 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 @idi        = zp::tmp10
 @idj        = zp::tmp12
 @sp         = zp::tmp14
-@comparator = zp::tmp15
 @arr        = zp::util+2
 	lda __label_indexed_count+1
 	bne @index_by_addr	; > 255 labels -> sort
@@ -4888,34 +4907,6 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	ldxy #label_addresses_sorted
 .endif
 	stxy @arr
-	ldxy #addr_comparator
-	jsr @index
-
-;-------------------------------------------------------------------------------
-; index by name
-@index_by_name:
-.ifdef vic20
-	lda #SYMBOL_INDEXES_BANK+2
-	sta $9ffa
-	lda #SYMBOL_INDEXES_BANK+3
-	sta $9ffc
-	ldxy #$4000
-.else
-	ldxy #label_names_sorted
-.endif
-	stxy @arr
-	ldxy #compare_names
-
-	jsr @index
-	clc
-	rts
-
-	; fall through to @index
-
-;-------------------------------------------------------------------------------
-; MAIN INDEX SUBPROC
-@index:	stxy @comparator
-
 	; @num = 2*(__label_indexed_count-1)
 	lda __label_indexed_count
 	sec
@@ -4940,7 +4931,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	add16 #$02
 	stxy @i
 	READ_KEY @i, @b
-	jsr @compare_func
+	jsr addr_comparator
 	bcc @in_order
 	bne @quicksort
 @in_order:
@@ -5003,7 +4994,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	; while (@b  > @a) { inc @i }
 	READ_KEY @i, @b
 
-	jsr @compare_func	; is @a < @b?
+	jsr addr_comparator	; is @a < @b?
 	bcc @qs_l1
 	beq @qs_l1
 
@@ -5016,7 +5007,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	bne @qsloop1		; branch always
 
 @qs_l1:	READ_KEY @j, @b
-	jsr @compare_func	; is @a < @b?
+	jsr addr_comparator	; is @a < @b?
 	bcs @qs_l3		; if so, break
 
 	lda @j
@@ -5120,10 +5111,6 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	jmp @qsok
 @done:  rts
 
-;-------------------------------------------------------------------------------
-@compare_func:
-	jmp (@comparator)
-
 .endproc
 
 ;*******************************************************************************
@@ -5146,63 +5133,64 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 :	rts
 .endproc
 
-;*******************************************************************************
-; COMPARE NAMES
-; Compares the sorter name references through the symbol pool bank.
-; IN:
-;   - r4: pivot name word offset
-;   - r6: candidate name word offset
-; OUT:
-;   - .C: set when the pivot sorts after or equals the candidate
-;   - .Z: set when the names are equal
-.proc compare_names
-	CALL FINAL_BANK_SYMBOLS, ::name_comparator
-.ifdef vic20
-	; restore the directly mapped name index after the banked comparison
-	php
-	lda #SYMBOL_INDEXES_BANK+2
-	sta $9ffa
-	lda #SYMBOL_INDEXES_BANK+3
-	sta $9ffc
-	plp
-.endif
-	rts
-.endproc
-
 .endscope
 BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 
 ;*******************************************************************************
-; NAME COMPARATOR
-; Comparator for the quicksort procedure for sort-by NAME.
+; INSERT NAME
+; Adds the loaded symbol to the alphabetical index.
 ; IN:
-;   - r4: word offset of the pivot name (LHS of comparison)
-;   - r6: word offset of the candidate name (RHS of comparison)
+;  - id: symbol ID
+;  - name: word offset of the symbol's spelling
+.proc insert_name
+	lda #1
+	bne change_name
+.endproc
+
+;*******************************************************************************
+; REMOVE NAME
+; Removes the loaded symbol from the alphabetical index if present.
+; IN:
+;  - id: symbol ID
+;  - name: word offset of the symbol's spelling
+.proc remove_name
+	lda #0
+.endproc
+change_name:
+	JUMP ALPHA_BANK, update_alpha
+
+;*******************************************************************************
+; COMPARE RECORD NAME
+; Compares a name in the pool with the spelling of a symbol.
+; IN:
+;  - r4: word offset of the name to compare
+;  - .XY: candidate symbol ID
 ; OUT:
-;   - .C: set if the pivot name sorts after or equals the candidate name
-;   - .Z: set if the names are equal
-; Compare NUL-terminated names directly in the pool; no fixed-size cache.
-.proc name_comparator
-@str_a = r4
-@str_b = r6
-@b = rc
-@savey = rd
-	sty @savey
+;  - .C, .Z: unsigned comparison
+.proc compare_record_name
+@needle = r4
+@candidate = r6
+@byte = rc
+	jsr record_pointer
+	ldy #LABEL_NAME
+	PAGE_LOAD label, SYM_RECORDS
+	sta @candidate
+	iny
+	PAGE_LOAD label, SYM_RECORDS
+	sta @candidate+1
+
 	ldy #0
-@loop:	PAGE_LOAD @str_b, SYM_NAMES
-	sta @b
-	PAGE_LOAD @str_a, SYM_NAMES
-	cmp @b
+@loop:	PAGE_LOAD @candidate, SYM_NAMES
+	sta @byte
+	PAGE_LOAD @needle, SYM_NAMES
+	cmp @byte
 	bne @done
 	cmp #0
 	beq @equal
 	iny
 	bne @loop
 @equal:	sec
-@done:	php
-	ldy @savey
-	plp
-	rts
+@done:	rts
 .endproc
 
 .ifdef c64
@@ -5266,3 +5254,349 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	sta char_cache
 	rts
 .endproc
+
+.ifdef vic20
+BANKED_SEG "VIEWERS", ALPHA_BANK
+ALPHA_BASE = $6000	; map the ID array into BLK3 while shifting
+.else
+BANKED_CODE "DBGUI", ALPHA_BANK
+ALPHA_BASE = label_names_sorted_ids
+.endif
+
+;*******************************************************************************
+; COMPARE ALPHA
+; Compares the loaded symbol with the symbol at an alphabetical index.
+; IN:
+;  - .XY: alphabetical index
+;  - r4: word offset of the loaded name
+; OUT:
+;  - .C, .Z: unsigned name comparison, with ID breaking ties
+.proc compare_alpha
+@candidate_id = ra
+	CALL FINAL_BANK_SYMBOLS, id_by_alpha_index
+	stxy @candidate_id
+	cmpw id
+	beq @done
+	CALL FINAL_BANK_SYMBOLS, compare_record_name
+	bne @done
+	ldxy id
+	cmpw @candidate_id
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; UPDATE ALPHA
+; Inserts or erases the loaded symbol in the sorted ID array.
+; IN:
+;  - .A: one for insertion, zero for removal
+;  - id: symbol ID
+;  - name: word offset of the symbol's spelling
+.proc update_alpha
+@low    = r0
+@high   = r2
+@needle = r4
+@mid    = r8
+@insert = re
+	; preserve the workspace of the edit, assembly or load in progress
+	tay
+	ldx #$0f
+:	lda @low,x
+	pha
+	dex
+	bpl :-
+	lda label
+	pha
+	lda label+1
+	pha
+	lda temp
+	pha
+	lda temp+1
+	pha
+
+	sty @insert
+	ldxy name
+	stxy @needle
+	ldxy #0
+	stxy @low
+	ldxy __label_indexed_count
+	stxy @high
+	cmpw @low
+	jeq @absent
+
+	; ascending definitions append after a single comparison
+	sub16 #1
+	jsr compare_alpha
+	beq @last
+	bcc @search
+	ldxy @high
+	stxy @low
+	bcs @absent
+@last:	ldxy @high
+	sub16 #1
+	stxy @low
+	jmp @found
+
+@search:
+	ldxy @low
+	cmpw @high
+	beq @absent
+	add16 @high
+	tya
+	lsr
+	tay
+	txa
+	ror
+	tax
+	stxy @mid
+	jsr compare_alpha
+	beq @match
+	bcc @before
+	ldxy @mid
+	stxy @low
+	incw @low
+	jmp @search
+
+@before:
+	ldxy @mid
+	stxy @high
+	jmp @search
+@match:	ldxy @mid
+	stxy @low
+@found:	lda @insert
+	bne @done
+	beq @move
+@absent:
+	lda @insert
+	beq @done
+@move:	jsr shift_alpha
+	lda #1
+	sta address_index_dirty
+
+@done:	pla
+	sta temp+1
+	pla
+	sta temp
+	pla
+	sta label+1
+	pla
+	sta label
+	ldx #$00
+:	pla
+	sta @low,x
+	inx
+	cpx #$10
+	bne :-
+	rts
+.endproc
+
+;*******************************************************************************
+; SHIFT ALPHA
+; Makes or closes a two-byte gap and publishes the new live count.
+; IN:
+;  - r0: alphabetical index
+;  - re: one for insertion, zero for removal
+;  - id: symbol ID to insert
+.proc shift_alpha
+@index = r0
+@left = r2
+@src = r4
+@dst = r6
+@hole = r8
+@size = ra
+@buffer = rc
+@insert = re
+	lda @index
+	asl
+	sta @hole
+	lda @index+1
+	rol
+	adc #>ALPHA_BASE
+	sta @hole+1
+
+	ldxy __label_indexed_count
+	lda @insert
+	bne :+
+	decw __label_indexed_count
+	ldxy __label_indexed_count
+:	sub16 @index
+	stxy @left
+	asl @left
+	rol @left+1
+.ifdef vic20
+	lda $9ffc
+	pha
+	lda #SYMBOL_INDEXES_BANK+3
+	sta $9ffc
+	lda $9ff2
+	pha
+	ora #$30		; make BLK3 writable in the viewer bank
+	sta $9ff2
+.endif
+	lda @left
+	ora @left+1
+	jeq @finish
+
+	ldxy @hole
+	stxy @src		; lower of the two overlapping spans
+.ifdef c64
+	; preserve the shared name buffer in unused index-pool space
+	ldxy #sympage::name_buffer
+	stxy @buffer
+	lda #128
+	sta @size
+	ldxy #label_names_sorted
+	lda #$90
+	jsr alpha_dma
+.endif
+@next:	lda #128
+	ldx @left+1
+	bne :+
+	cmp @left
+	bcc :+
+	lda @left
+:	sta @size
+	ldxy @left
+	jsr @back
+	stxy @left
+	lda @insert
+	beq @positions
+	; work from the end during insertion to preserve unread slots
+	ldxy @hole
+	add16 @left
+	stxy @src
+@positions:
+	ldxy @src
+	add16 #2
+	stxy @dst
+.ifdef c64
+	ldxy @src
+	lda @insert
+	bne :+
+	ldxy @dst		; deletion moves the upper span down
+:	lda #$91
+	jsr alpha_dma
+	ldxy @dst
+	lda @insert
+	bne :+
+	ldxy @src
+:	lda #$90
+	jsr alpha_dma
+.else
+	lda @insert
+	beq @up
+	ldy @size
+:	dey
+	lda (@src),y
+	sta (@dst),y
+	tya
+	bne :-
+	jmp @copied
+@up:	ldy #0
+:	lda (@dst),y
+	sta (@src),y
+	iny
+	cpy @size
+	bcc :-
+.endif
+
+@copied:
+	lda @insert
+	bne @remaining
+	lda @src
+	clc
+	adc @size
+	sta @src
+	bcc @remaining
+	inc @src+1
+
+@remaining:
+	lda @left
+	ora @left+1
+	bne @next
+.ifdef c64
+	lda #128
+	sta @size
+	ldxy #label_names_sorted
+	lda #$91
+	jsr alpha_dma
+.endif
+@finish:
+	lda @insert
+	beq @restore
+.ifdef c64
+	; write the pair directly from the loaded ID in zero page
+	ldxy #id
+	stxy @buffer
+	ldxy @hole
+	lda #2
+	sta @size
+	lda #$90
+	jsr alpha_dma
+.else
+	ldy #0
+	lda id
+	sta (@hole),y
+	iny
+	lda id+1
+	sta (@hole),y
+.endif
+	incw __label_indexed_count
+@restore:
+.ifdef vic20
+	pla
+	sta $9ff2
+	pla
+	sta $9ffc
+.endif
+	rts
+
+@back:	txa
+	sec
+	sbc @size
+	tax
+	bcs :+
+	dey
+:	rts
+.endproc
+
+.ifdef c64
+;*******************************************************************************
+; ALPHA DMA
+; Copies a span between the index pool and a CPU buffer.
+; IN:
+;  - .XY: index pool offset
+;  - .A: REU command
+;  - ra: byte count
+;  - rc: CPU buffer address
+.proc alpha_dma
+@size = ra
+@buffer = rc
+	php
+	sei
+	pha
+	lda $01
+	pha
+	ora #$06
+	sta $01
+	lda @buffer
+	sta $df02
+	lda @buffer+1
+	sta $df03
+	stx $df04
+	sty $df05
+	lda #SYMBOL_RECORDS_REU_BANK+SYM_INDEXES
+	sta $df06
+	lda @size
+	sta $df07
+	lda #0
+	sta $df08
+	sta $df0a
+	pla
+	tax
+	pla
+	sta $df01
+	stx $01
+	plp
+	rts
+.endproc
+.endif

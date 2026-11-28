@@ -8,6 +8,7 @@
 .include "alert.inc"
 .include "border.inc"
 .include "config.inc"
+.include "draw.inc"
 .include "key.inc"
 .include "keycodes.inc"
 .include "layout.inc"
@@ -271,12 +272,12 @@ BANKED_SEG "FILEDIR", FINAL_BANK_FILEDIR
 	lda #MC_TOP_ROW
 	ldx #BORDER_TL
 	ldy #BORDER_TR
-	jsr border
+	CALLMAIN draw::border
 
 	lda #MC_BOT_ROW
 	ldx #BORDER_BL
 	ldy #BORDER_BR
-	jsr border
+	CALLMAIN draw::border
 
 	ldxy #hint
 	jsr buildrow
@@ -414,37 +415,6 @@ BANKED_SEG "FILEDIR", FINAL_BANK_FILEDIR
 	ldxy #rowbuf
 	CALLMAIN text::puts
 	rts
-.endproc
-
-;*******************************************************************************
-; BORDER
-; Builds and draws one of the window's horizontal borders
-; IN:
-;  - .A: row to draw the border at
-;  - .X: character to draw in the leftmost column
-;  - .Y: character to draw in the rightmost column
-.proc border
-	pha			; save the row
-	tya
-	pha			; and the characters for both corners
-	txa
-	pha
-
-	jsr blankrow
-
-	lda #BORDER_HBAR
-	ldx #MC_RCOL-1
-:	sta rowbuf,x
-	dex
-	bne :-			; stop at MC_LCOL; the corner goes there
-
-	pla			; restore left corner char
-	sta rowbuf+MC_LCOL
-	pla			; restore right corner char
-	sta rowbuf+MC_RCOL
-
-	pla			; restore the row
-	jmp showrow
 .endproc
 
 ;*******************************************************************************

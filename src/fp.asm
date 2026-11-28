@@ -190,7 +190,8 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 	iny
 	bne @frac
 
-@exp:	cmp #'e'
+@exp:	and #$df
+	cmp #'e'
 	beq :+
 	cmp #'E'
 	bne @scanned

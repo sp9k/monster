@@ -163,8 +163,7 @@ SLASH = SPECIAL_CHARS_START+2
 ;*******************************************************************************
 ; TOUPPER UNQUOTED
 ; Uppercases the given string, but preserves double-quoted strings and
-; single-character literals, and stops at an unquoted ';' comment. Used in
-; assembly so that include filenames, literal bytes, and comments keep case.
+; single-character literals, and stops at an unquoted ';' comment.
 ; IN:
 ;   - .XY = zero-terminated line
 ;  CLOBBERS:

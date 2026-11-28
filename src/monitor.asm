@@ -32,7 +32,6 @@
 .include "sim6502.inc"
 .include "screen.inc"
 .include "settings.inc"
-.include "string.inc"
 .include "strings.inc"
 .include "target.inc"
 .include "text.inc"
@@ -535,10 +534,6 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 
 @submit:
 	pha
-	ldx prompt_len
-	ldy #$01
-	CALLMAIN str::toupper_unquoted ; preserve literals in monitor assembly/expressions
-
 	ldx prompt_len
 	ldy #$00
 	lda $100,x

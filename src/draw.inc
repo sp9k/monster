@@ -1,3 +1,4 @@
+.import __draw_border, __draw_rowbuf
 .import __draw_hline
 .import __draw_hiline
 .import __draw_resetline
@@ -18,6 +19,8 @@ COLOR_FAILURE = 3
 COLOR_ERROR   = 7	; palette index for the error-highlight row color
 
 .scope draw
+	border          = __draw_border
+	rowbuf          = __draw_rowbuf	; scratch for one full-width modal row
 	hline           = __draw_hline
 	hiline          = __draw_hiline
 	resetline       = __draw_resetline

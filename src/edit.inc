@@ -33,6 +33,7 @@
 .import __edit_hl_redraw
 .import __edit_sigint
 .import __edit_src2screen
+.import __edit_typein_error
 .import __edit_statusrow
 .import __edit_sync_cur
 .import __edit_update_progress
@@ -76,6 +77,7 @@
 	hl_redraw       = __edit_hl_redraw
 	sigint          = __edit_sigint
 	src2screen      = __edit_src2screen
+	typein_error    = __edit_typein_error
 	status_row      = __edit_statusrow
 	sync_cur        = __edit_sync_cur
 	update_progress = __edit_update_progress

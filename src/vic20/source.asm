@@ -151,13 +151,14 @@ seglen: .word 0
 ; OUT:
 ;  - .A: error code if the gap could not be opened
 ;  - .C: set if the bank pool is used up
+.exportzp __src_split_page = >(BUFFER_SIZE+data)-1
 .export __src_open_gap
 .proc __src_open_gap
 	; check if there is room to expand the gap
 	; (the expansion moves [poststart, end) up by $100, so it is END that
 	; must stay below the top of the buffer)
 	lda end+1
-	cmp #>(BUFFER_SIZE+data)-1	; -1 to save space for a $100 byte gap
+	cmp #__src_split_page	; -1 to save space for a $100 byte gap
 	bcc @ok
 
 	; segment is full; split it

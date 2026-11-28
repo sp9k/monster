@@ -2143,3 +2143,40 @@ __discover_next_line: .word $0000
 	rts
 .endproc
 .popseg
+
+BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
+.importzp __src_split_page
+
+;*******************************************************************************
+; CAN INSERT
+; Checks whether consecutive inserts at this cursor can all succeed.
+; IN:
+;   - .A: number of bytes to insert (less than one gap)
+; OUT:
+;   - .C: set if the insertion would exhaust the source bank pool
+.export __src_can_insert
+.proc __src_can_insert
+@needed = r0
+	sta @needed
+	ldxy poststartzp
+	sub16 cursorzp
+	cpy #$00
+	bne @ok
+	cpx @needed
+	bcs @ok
+
+	; one new gap covers the entire request, splitting the segment if full
+	lda end+1
+	cmp #__src_split_page
+	bcc @ok
+	ldx #SOURCE_POOL_SIZE-1
+@free:	lda bank_next,x
+	cmp #POOL_FREE
+	beq @ok
+	dex
+	bpl @free
+	sec
+	rts
+@ok:	clc
+	rts
+.endproc

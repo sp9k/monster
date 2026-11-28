@@ -117,14 +117,7 @@ HELP_PROMPT_COL = HELP_RVS_START+((HELP_RVS_LEN-HELP_PROMPT_LEN)/2)
 .endmacro
 
 ;*******************************************************************************
-; the window's row buffer is kept out of RAM123, which is too tight to grow
-.ifdef ultimem
-.segment "SHAREBSS2"
-.else
-.BSS
-.endif
-
-rowbuf: .res LINESIZE	; row being composed
+rowbuf = draw::rowbuf
 
 .CODE
 
@@ -184,7 +177,7 @@ rowbuf: .res LINESIZE	; row being composed
 ;------------------------------------------------------------------------------
 ; print the number of labels used and how many are available
 @labels:
-	CALLMAIN lbl::index
+	CALL FINAL_BANK_SYMBOLS, lbl::flush_edits
 	; push the number of labels used
 	lda lbl::indexed_count
 	pha
@@ -412,22 +405,15 @@ rowbuf: .res LINESIZE	; row being composed
 	lda #SCREEN_WIDTH
 	sta text::puts_stop
 
-	; top border
-	ldy #BORDER_HBAR
-	lda #BORDER_TL
-	ldx #BORDER_TR
-	jsr mkrow
 	lda #START_ROW
-	jsr showrow
+	ldx #BORDER_TL
+	ldy #BORDER_TR
+	CALLMAIN draw::border
 
-	; bottom border
-	ldy #BORDER_HBAR
-	lda #BORDER_BL
-	ldx #BORDER_BR
-	jsr mkrow
 	lda #HELP_BOT_ROW
-
-	; fall through to showrow
+	ldx #BORDER_BL
+	ldy #BORDER_BR
+	JUMPMAIN draw::border
 .endproc
 
 ;*******************************************************************************
@@ -438,31 +424,6 @@ rowbuf: .res LINESIZE	; row being composed
 .proc showrow
 	ldxy #rowbuf
 	CALLMAIN puts
-	rts
-.endproc
-
-;*******************************************************************************
-; MKROW
-; Builds a row of the window in rowbuf
-; IN:
-;  - .A: the character to draw in the leftmost column
-;  - .X: the character to draw in the rightmost column
-;  - .Y: the character to fill the columns between them with
-.proc mkrow
-	pha			; save the left character
-	txa
-	pha			; and the right one
-
-	tya
-	ldx #HELP_RCOL-1
-:	sta rowbuf,x
-	dex
-	bne :-			; stop at HELP_LCOL; the corner goes there
-
-	pla
-	sta rowbuf+HELP_RCOL
-	pla
-	sta rowbuf+HELP_LCOL
 	rts
 .endproc
 

@@ -2315,6 +2315,7 @@ __expr_float_format:
 	; sanity check that first character is a letter- if not, not a func
 	ldy #$00
 	lda (zp::line),y
+	and #$df
 	cmp #'a'
 	bcc @not_function
 	cmp #'z'+1
@@ -2328,7 +2329,9 @@ __expr_float_format:
 	ldy #$00
 @match:	lda fnames,x
 	beq @endname
-	cmp (zp::line),y
+	lda (zp::line),y
+	and #$df
+	cmp fnames,x
 	bne @skip
 	inx
 	iny

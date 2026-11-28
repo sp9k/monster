@@ -383,7 +383,6 @@ BANKED_SEG "LINKER", FINAL_BANK_LINKER
 	bcs @toobig
 	jsr krn::chrin
 	ldy #$00
-	jsr capitalize			; uppercase the input
 	sta (@buff),y
 	incw @buff
 	jsr krn::readst
@@ -441,7 +440,6 @@ BANKED_SEG "LINKER", FINAL_BANK_LINKER
 @read_block:
 	; look for MEMORY or SEGMENTS definition
 	jsr process_ws
-	ldy #$00
 
 	; is line "MEMORY"?
 	ldxy #@memory
@@ -2556,6 +2554,7 @@ __link_get_segment_by_name:
 	beq @err	; unexpected newline
 	cmp #'='
 	beq @done	; found end of key definition
+	and #$df		; keys contain only letters
 	sta (@buff),y
 	iny
 	cpy #8
@@ -2603,13 +2602,27 @@ __link_get_segment_by_name:
 
 ;*******************************************************************************
 ; COMPARE LINE
-; Compares the strings in (zp::line) and (.XY) up to a length of .A
+; Matches a LINK block keyword at the start of the line.
+; IN:
+;   - .XY:      keyword
+;   - zp::line: source text
+; OUT:
+;   - .Z: set on a complete match
 .proc cmpline
 	stxy zp::str2
-	ldxy zp::line
-	stxy zp::str0
+	ldy #$00
+@match:	lda (zp::line),y
+	beq @end
+	jsr is_ws
+	beq @end
+	and #$df
+	cmp (zp::str2),y
+	bne @done
+	iny
+	bne @match
 
-	; fall through to strcmp
+@end:	lda (zp::str2),y
+@done:	rts
 .endproc
 
 ;*******************************************************************************
@@ -3283,22 +3296,6 @@ __link_log_banner:
 .endproc
 
 ;*******************************************************************************
-; CAPITALIZE
-; Capitalizes the input character
-; IN:
-;   - .A: character to capitalize
-; OUT:
-;   - .A: capitalized version of input character
-.proc capitalize
-	cmp #$61
-	bcc @done
-	cmp #$7a+1
-	bcs @done
-	eor #$20	; to upper
-@done:	rts
-.endproc
-
-;*******************************************************************************
 ; LOAD OUTPUT
 ; Reads a byte from the output image.
 ; IN:
@@ -3637,16 +3634,8 @@ BANKED_SEG "LINKER_AUX", FINAL_BANK_LINKER_AUX
 	jeq @finish
 	cmp #$0a
 	jeq @finish
-	sec
-	sbc #'0'
-	bcc @bad
-	cmp #$0a
-	bcc @number
-	sbc #$07
-	cmp #$0a
-	bcc @bad
-
-@number:
+	CALLMAIN util::chtohex
+	bcs @bad
 	cmp image_radix
 	bcs @bad
 	sta image_digit

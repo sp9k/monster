@@ -1,3 +1,4 @@
+.import __src_can_insert
 .import __src_reserve_bank
 .import __src_release_bank
 .importzp __src_line
@@ -78,6 +79,7 @@ GAPSIZE = $100	; size of gap in gap buffer
 .ifdef ultimem
 	restore_position = __src_restore_position
 .endif
+	can_insert       = __src_can_insert ; direct in FINAL_BANK_DEBUG
 	reserve_bank     = __src_reserve_bank
 	release_bank     = __src_release_bank
 	activebuff       = __src_activebuff

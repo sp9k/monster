@@ -303,9 +303,16 @@ savebank2: .byte 0
 .export __irq_keydecode
 .proc __irq_keydecode
 	lda $028d	; get the modifier flags
-	and #$04	; is CTRL held?
-	bne @ctrl
-	jmp $ebdc	; stock decode logic
+	cmp #$04	; CTRL takes precedence over other modifiers
+	bcs @ctrl
+	cmp #$02
+	bne @normal
+	ldy $cb
+	cpy #$20	; SPACE
+	bne @normal
+	lda #K_COMPLETE
+	jmp $eb78	; KERNAL repeat handling with decoded key in .A
+@normal:	jmp $ebdc	; stock decode logic
 
 @ctrl:	; set custom decode table for CTRL
 	lda #<ctrltab
@@ -389,7 +396,7 @@ ctrltab:
 @breakpoint_active:
 	lda @breakpoint_char,y
 	sta DYNAMIC_CHAR_ADDR+$02,y
-	lda @breakpoint_char+4,y
+	lda @breakpoint_char,y
 	sta DYNAMIC_CHAR_ADDR+$02+8,y
 	dey
 	bpl @breakpoint_active
@@ -398,7 +405,7 @@ ctrltab:
 @breakpoint_inactive:
 	lda @breakpoint_off_char,y
 	sta DYNAMIC_CHAR_ADDR+$02,y
-	lda @breakpoint_off_char+4,y
+	lda @breakpoint_off_char,y
 	sta DYNAMIC_CHAR_ADDR+$02+8,y
 	dey
 	bpl @breakpoint_inactive
@@ -407,7 +414,7 @@ ctrltab:
 @empty:
 	lda @empty_char,y
 	sta DYNAMIC_CHAR_ADDR+$02,y
-	lda @empty_char+4,y
+	lda @empty_char,y
 	sta DYNAMIC_CHAR_ADDR+$02+8,y
 	dey
 	bpl @empty
@@ -420,7 +427,7 @@ ctrltab:
 @breakpoint_last:
 	lda @breakpoint_char,y
 	sta DYNAMIC_CHAR_ADDR_BOT+$02,y
-	lda @breakpoint_char+4,y
+	lda @breakpoint_char,y
 	sta DYNAMIC_CHAR_ADDR_BOT+$02+8,y
 	dey
 	bpl @breakpoint_last
@@ -428,7 +435,7 @@ ctrltab:
 @empty_last:
 	lda @empty_char,y
 	sta DYNAMIC_CHAR_ADDR_BOT+$02,y
-	lda @empty_char+4,y
+	lda @empty_char,y
 	sta DYNAMIC_CHAR_ADDR_BOT+$02+8,y
 	dey
 	bpl @empty_last
@@ -511,14 +518,10 @@ ctrltab:
 
 ;-------------------------------------------------------------------------------
 ; BREAKPOINT CHARACTER SET
-; NOTE: there are only 4 pixel rows each. the top and bottom rows of each char
-;       are assumed to never be changed
+; both halves of each marker use the same four pixel rows
 @breakpoint_char:	.byte $75,$fd,$fd,$75
-			.byte $75,$fd,$fd,$75
 @breakpoint_off_char:	.byte $75,$cd,$cd,$75
-			.byte $75,$cd,$cd,$75
 @empty_char:		.byte $55,$55,$55,$55
-			.byte $55,$55,$55,$55
 .endproc
 
 .CODE

@@ -574,6 +574,12 @@ commands accessed via them.
 There are various keys that enter insert mode from command mode: {c64-key}`I`, {c64-key}`A`,
 {c64-keys}`Shift + A`, etc.
 
+### Label Completion
+
+{c64-keys}`C= + Space` opens a menu of all known labels (those found via direct entry, from
+a buffer that was loaded, or from assembly). Once open, you may navigate to the symbol you wish to "complete"
+and press {c64-key}`RETURN` to insert it into the source.
+
 Several ASCII punctuation characters do not appear on a VIC-20 keyboard.  Monster maps them
 from the following VIC keys; the same combinations apply to VICE's virtual keyboard:
 

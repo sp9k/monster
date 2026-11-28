@@ -18,7 +18,6 @@
 .include "macros.inc"
 .include "memory.inc"
 .include "source.inc"
-.include "string.inc"
 .include "text.inc"
 .include "util.inc"
 .include "zeropage.inc"
@@ -84,7 +83,6 @@ SET_CUR_BANK FINAL_BANK_VSCREEN
 
 	; assemble the word to see if it's a label or directive
 	ldxy #mem::asmbuffer
-	CALLMAIN str::toupper
 	stxy zp::line
 	CALLMAIN asm::word_type
 	bcs @done

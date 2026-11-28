@@ -28,6 +28,7 @@ K_QUIT          = $03	; STOP
 K_DEL           = $14	; DELETE
 
 ; EDITOR KEYS
+K_COMPLETE       = $ef	; C= + Space (decoded at keyscan)
 K_UNDO           = $75	; u (command mode)
 K_REDO           = $12	; CTRL + r (command mode)
 K_GO_BASIC       = $85	; F1

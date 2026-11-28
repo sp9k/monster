@@ -71,11 +71,16 @@
 	jmp $eae4		; KERNAL repeat handling and keyboard buffer
 
 @commodore:
-.ifdef CART
 	lda $028d
 	cmp #$02		; C= held without SHIFT?
 	bne @normal
 	lda $cb
+	cmp #$3c		; SPACE
+	bne :+
+	lda #K_COMPLETE
+	bne @buffer
+:
+.ifdef CART
 	sec
 	sbc #$04		; f1/f3/f5 have consecutive matrix indexes
 	cmp #$03

@@ -8,6 +8,9 @@ instructions, the canonical 6502 assembly syntax is supported.  That means '$'
 denotes a hex value, '#' an immediate operand, parentheses an indirect address,
 etc.
 
+Assembly is case-sensitive. This includes labels, constants, macros (and their parameters), segment names,
+etc. Instructions and directives may be any case.
+
 ### Format
 The structure of a single assembly line is divided into 3 logical parts:
 
@@ -179,8 +182,7 @@ Labels begin with either an alpha-character or, in the case of _local_
 labels, a '@' character.  They are limited to 16 characters, but it is advisable to keep them shorter (8 characters or less).
 Long labels are harder to squeeze onto a line.
 
-They are case-insensitive (`a` and `A` refer to the same label)
-and their definitions may end with a colon (':') but are not required to (`A:` and `A` are both valid label definitions)
+A label definition may end with a colon (`Loop:` and `Loop` both define the same label).
 
 ### Nested scopes
 
@@ -573,8 +575,6 @@ manual for more details.
 **Behavior:** Includes a file at the line of the directive. The file is loaded line-by-line
 from disk and assembled as if the code was copy/pasted in place of the include directive.
 
-Filenames preserve case unlike normal assembly syntax. Including a file named `Data.inc` must use the
-same exact casing (`.inc "Data.inc"`).  The same is true with `.INCBIN` filenames.
 
 ````{example}
 ```

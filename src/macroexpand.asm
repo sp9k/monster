@@ -445,7 +445,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 
 ;*******************************************************************************
 ; TOUPPER
-; Converts a lowercase ASCII letter to the case the assembler uses.
+; Converts a lowercase ASCII letter to uppercase for keyword comparisons.
 ; IN:
 ;  - .A: the character
 ; OUT:
@@ -465,10 +465,9 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 ; IN:
 ;  - .A: the character
 ; OUT:
-;  - .A: the character (case touppered)
+;  - .A: the original character
 ;  - .C: clear if the character can be part of an identifier
 .proc wordchar
-	jsr toupper
 	cmp #$2e
 	beq @yes
 	cmp #$40
@@ -482,6 +481,10 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	cmp #$41
 	bcc @no
 	cmp #$5b
+	bcc @yes
+	cmp #$61
+	bcc @no
+	cmp #$7b
 	bcc @yes
 	cmp #$c1
 	bcc @no
@@ -1550,7 +1553,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 
 ;*******************************************************************************
 ; READWORD
-; Copies a word from input to token (case touppered).
+; Copies a word from input to token.
 ; IN:
 ;  - .X:      index of the word in input
 ;  - namelen: length of the word
@@ -1561,7 +1564,6 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	ldy #$00
 
 @next:	lda input,x
-	jsr toupper
 	sta token,y
 	inx
 	iny
@@ -1574,7 +1576,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 
 ;*******************************************************************************
 ; READTOKEN
-; Copies an identifier from input to token (case touppered).
+; Copies an identifier from input to token.
 ; IN:
 ;  - scan: the index of the identifier in input
 ; OUT:
@@ -1586,7 +1588,6 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	ldy #$00
 
 @next:	lda input,x
-	jsr toupper
 	sta token,y
 	iny
 	inx
@@ -1651,7 +1652,6 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 ;*******************************************************************************
 ; EMITPARAM
 ; Writes a parameter (or a property of it) to the output.
-; Identifier spellings are converted to the assembler's uppercase form.
 ; IN:
 ;  - paramindex: the number of the parameter
 ;  - function:   FUNC_PLAIN, FUNC_ISIMM, FUNC_PRESENT, FUNC_VALUE,
@@ -1759,25 +1759,12 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	bcs @ret
 :	lda #$01
 	sta srcbank
-	lda function
-	cmp #FUNC_IDENT
-	beq @identifier
 	jsr copystring
 	bcs @ret
 	lda savedscan
 	beq @none
 	lda #'"'
 	jmp put
-
-@identifier:
-	ldy #$00
-	LOADB_Y src
-	beq @none
-	jsr toupper
-	jsr put
-	bcs @ret
-	incw src
-	jmp @identifier
 
 @none:	clc
 @ret:	rts
@@ -1977,6 +1964,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 @ifdefword:
 	; check if token is ".IFDEF"
 	lda token,x
+	jsr toupper
 	cmp @ifdef,x
 	bne @notifdef
 	inx
@@ -2136,6 +2124,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 @islocal:
 	ldx #$00
 :	lda token,x
+	jsr toupper
 	cmp @localword,x
 	bne @notlocal
 	inx
@@ -2157,8 +2146,9 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	sta function
 
 @bn:	ldy #$00
-@bc:	lda property_names,x
-	cmp token,y
+@bc:	lda token,y
+	jsr toupper
+	cmp property_names,x
 	bne @bs
 	inx
 	iny
@@ -2602,7 +2592,9 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 @next:	ldy #$00
 @match: lda property_names,x
 	beq @endname
-	cmp (zp::line),y
+	lda (zp::line),y
+	jsr toupper
+	cmp property_names,x
 	bne @skip
 	inx
 	iny

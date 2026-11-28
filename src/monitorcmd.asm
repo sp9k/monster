@@ -148,6 +148,9 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	beq @cmdfound
 
 	; check if command matches one in the command list
+	cmp #$61		; fold command letters, preserve punctuation
+	bcc @l1
+	and #$df
 @l1:	cmp commands,x
 	bne @next
 	iny
@@ -2534,7 +2537,9 @@ MAX_RESULT_BYTES = $02
 	ldy #$00
 @char:	lda @names,x
 	beq @endname
-	cmp (zp::line),y
+	lda (zp::line),y
+	and #$df
+	cmp @names,x
 	bne @next
 	inx
 	iny

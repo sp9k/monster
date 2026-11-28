@@ -52,6 +52,7 @@
 .include "object.inc"
 .include "prefs.inc"
 .include "ram.inc"
+.include "completion.inc"
 .include "image.inc"
 .include "runtime.inc"
 .include "screen.inc"
@@ -4975,8 +4976,10 @@ clear_message = text::clrinfo
 ; ONKEY
 ; Handles a keypress from the user in INSERT mode
 .proc onkey
-@insert:
-	jsr handle_universal_keys
+	cmp #K_COMPLETE
+	bne :+
+	JUMP COMPLETION_BANK, __completion_open
+:	jsr handle_universal_keys
 	bcc insert
 	rts
 .endproc
@@ -6297,17 +6300,9 @@ FIND_NEXTLINE = $80	; search forward on the line AFTER the current one
 	ldxy @target
 	jsr edit_gotoline	; go to the new line
 
-	; go back to the start of the line if needed
-:	jsr src::atcursor
-	cmp #$0d
-	beq :+
-	jsr src::prev
-	bcc :-
-
-:	; move the cursor to the first character of the search term
-	lda @cnt		; # of chars from prev newline
-	jsr text::index2cursor
-	stx zp::curx
+	jsr src::home
+	lda @cnt
+	jsr gotoindex
 
 	; move source cursor to the correct offset
 	lda @cnt
@@ -6773,6 +6768,7 @@ report_error = alert::show
 ; program
 ; IN:
 ;  - .A: the error code
+.export __edit_typein_error = report_typein_error
 .proc report_typein_error
 	jsr err::get
 	jsr text::info

@@ -7,6 +7,7 @@
 
 .include "border.inc"
 .include "config.inc"
+.include "draw.inc"
 .include "edit.inc"
 .include "errors.inc"
 .include "file.inc"
@@ -79,7 +80,7 @@ scrollmax: .word $0000
 .else
 scrollmax = mem::spareend-2	; unused tail of the disk-name buffer
 .endif
-rowbuf: .res LINESIZE		; row being composed
+rowbuf = draw::rowbuf
 
 .ifdef vic20
 ; selects linker RAM while getbytype collects object filenames.
@@ -357,7 +358,7 @@ __dir_get_by_type:
 	lda #DIR_TOP_ROW
 	ldx #BORDER_TL
 	ldy #BORDER_TR
-	jsr border
+	CALLMAIN draw::border
 
 ;-------------------------------------------------------------------------------
 ; parse the name of the disk
@@ -457,7 +458,7 @@ __dir_get_by_type:
 	lda @row
 	ldx #BORDER_BL
 	ldy #BORDER_BR
-	jsr border
+	CALLMAIN draw::border
 
 	; @row becomes the number of files that are on screen
 	lda @row
@@ -684,37 +685,6 @@ __dir_get_by_type:
 ; kept in-bank: read directly by banked code
 @dirmsg: .byte "disk:",0
 @dirmsglen=*-@dirmsg
-.endproc
-
-;*******************************************************************************
-; BORDER
-; Builds and draws one of the window's horizontal borders
-; IN:
-;  - .A: row to draw the border at
-;  - .X: character to draw in the leftmost column
-;  - .Y: character to draw in the rightmost column
-.proc border
-	pha			; save the row
-	tya
-	pha			; and the characters for both corners
-	txa
-	pha
-
-	jsr blankrow
-
-	lda #BORDER_HBAR
-	ldx #DIR_RCOL-1
-:	sta rowbuf,x
-	dex
-	bne :-			; stop at DIR_LCOL; the corner goes there
-
-	pla			; restore left corner char
-	sta rowbuf+DIR_LCOL
-	pla			; restore right corner char
-	sta rowbuf+DIR_RCOL
-
-	pla			; restore the row
-	; fall through to showrow
 .endproc
 
 ;*******************************************************************************

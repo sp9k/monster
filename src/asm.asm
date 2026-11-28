@@ -893,15 +893,13 @@ BANKED_CODE "ASMBANK"
 ;*******************************************************************************
 ; ASSEMBLE LINE
 ; Assembles the line in the asmbuffer.
-; The original line is saved to mac::source and the asmbuffer is converted to
-; uppercase (except for strings, chars, and comments)
+; Saves the source spelling for macro expansion.
 ; IN:
 ;  - asmbuffer: the 0-terminated line to assemble
 ; OUT:
 ;  - .A: the type of the result e.g. ASM_OPCODE or the error code
 ;  - .C: set if an error occurred
 .proc assemble_line
-@quote=r0
 	lda #$00
 	sta lex::cached
 	ldy #$00
@@ -909,47 +907,10 @@ BANKED_CODE "ASMBANK"
 	lda asmbuffer,y
 	sta mac::source,y
 	beq prepared
-	cmp #$61
-	bcc @punctuation
-	cmp #$7b
-	bcs @next
-	eor #$20
-	sta asmbuffer,y
-@next:
 	iny
 	cpy #MAX_LINE_LEN+1
 	bcc @copy
-@long:
 	RETURN_ERR ERR_LINE_TOO_LONG
-
-@punctuation:
-	cmp #';'
-	beq @comment
-	sta @quote
-	cmp #'"'
-	beq @quoted
-	cmp #$27
-	bne @next
-	iny			; the char after a ' is always literal
-	cpy #MAX_LINE_LEN+1
-	bcs @long
-	lda asmbuffer,y
-	sta mac::source,y
-	beq prepared
-@quoted:
-	iny
-	cpy #MAX_LINE_LEN+1
-	bcs @long
-	lda asmbuffer,y
-	sta mac::source,y
-	beq prepared
-	cmp @quote
-	bne @quoted
-	beq @next
-@comment:
-	lda #$00		; copy the rest of the line (comment) as is
-	sta @quote
-	beq @quoted
 
 prepared:
 	jsr edit::update_progress
@@ -1361,6 +1322,7 @@ prepared:
 	bne @index		; if not, continue to check indexing
 
 	jsr line::nextch	; eat any WS and get next char
+	and #$df
 	cmp #'x'		; is it an .X?
 	bne @getindexy		; try Y indexing
 
@@ -1379,6 +1341,7 @@ prepared:
 	jsr line::nextch		; get next char (past any whitespace)
 
 @getindexx:
+	and #$df
 	cmp #'x'
 	bne @getindexy		; if not X check Y
 	jsr is_ldx_stx		; check the special case of LDX y-indexed
@@ -2150,6 +2113,7 @@ CUR_BANK .set LABEL_CALLER_BANK
 	; read the opcode from line into a buffer
 	ldy #$02
 @l0:	lda (zp::line),y
+	and #$df		; compare mnemonic letters in either case
 	sta @buff,y
 	dey
 	bpl @l0
@@ -2295,7 +2259,9 @@ CUR_BANK .set LABEL_CALLER_BANK
 @l0:	ldy #$01
 @l1:	lda directives,x
 	beq @found
-	cmp (zp::line),y
+	lda (zp::line),y
+	and #$df
+	cmp directives,x
 	bne @next
 	inx
 	iny
@@ -2355,7 +2321,7 @@ CUR_BANK .set LABEL_CALLER_BANK
 ; Reuse validation to distinguish labels from opcodes and defined macros.
 ; Used for formatting (autoindentation of the line)
 ; IN:
-;  - zp::line:   uppercase, zero-terminated word
+;  - zp::line:   zero-terminated word
 ;  - zp::verify: nonzero (validation only)
 ; OUT:
 ;  - .A: ASM_* type on success, error code on failure
@@ -2907,11 +2873,7 @@ directive_endproc:
 	sec
 	rts		; error
 
-@add:	; segment names are identifiers, even though their syntax uses quotes
-	ldxy #@name
-	jsr str::toupper
-
-	; if verifying, the name is validated; skip all side effects
+@add:	; if verifying, the name is validated; skip all side effects
 	lda zp::verify
 	beq select_segment
 	lda #ASM_DIRECTIVE
@@ -2922,7 +2884,7 @@ directive_endproc:
 ; SELECT SEGMENT
 ; Closes the active section and resumes a named segment, recording debug blocks.
 ; IN:
-;   - $100: uppercase segment name
+;   - $100: segment name
 ;   - __asm_segtype: segment type
 ; OUT:
 ;   - .A: ASM_DIRECTIVE on success, error code on failure

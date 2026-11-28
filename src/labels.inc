@@ -18,7 +18,7 @@
 .import __label_get_name
 .import __label_get_segment
 .import __label_id_by_alpha_index
-.import __label_index, __label_indexed_count
+.import __label_flush_edits, __label_index, __label_indexed_count
 .import __label_is_local
 .import __label_isvalid
 .import __label_load
@@ -54,6 +54,7 @@ SYM_UNRESOLVED = $ffff	; magic value for unresolved symbol ID
 .import __sympage_name_buffer
 
 .scope lbl
+	flush_edits = __label_flush_edits ; direct entry in FINAL_BANK_SYMBOLS
 	indexed_count = __label_indexed_count
 	dump_program = __label_dump_program
 	find_exact        = __label_find_exact ; direct entry in FINAL_BANK_SYMBOLS

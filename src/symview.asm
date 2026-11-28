@@ -692,7 +692,7 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 .proc enter
 	php
 	CALL FINAL_BANK_MACROS, discover::refresh
-	CALLMAIN lbl::index
+	CALL FINAL_BANK_SYMBOLS, lbl::flush_edits
 	plp
 
 	; check for an empty list when opening from the editor

@@ -24,7 +24,6 @@
 .include "memory.inc"
 .include "ram.inc"
 .include "source.inc"
-.include "string.inc"
 .include "symbolpages.inc"
 .include "target.inc"
 .include "text.inc"
@@ -74,15 +73,6 @@ HOLD_LINE    = $fc		; track scopes but skip labels on this line
 PLAN_LINE    = $fd
 PROBE_LINE   = $fe		; look for a definition before reading its context
 CONTEXT_ONLY = $ff		; read scopes and anchors without adding symbols
-
-.macro uppercase_a
-	cmp #$61
-	bcc :+
-	cmp #$7b
-	bcs :+
-	and #$df
-:
-.endmacro
 
 ;*******************************************************************************
 ; VARS
@@ -337,10 +327,10 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 ; IN:
 ;   - .A: source character
 ; OUT:
-;   - .A: uppercase character
+;   - .A: original character
 ;   - .C: clear for a letter, digit, underscore, period or at sign
+.export __discover_identifier_char = identifier_char
 .proc identifier_char
-	uppercase_a
 	cmp #'.'
 	beq @yes
 	cmp #'@'
@@ -354,6 +344,10 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 	cmp #$41
 	bcc @no
 	cmp #$5b
+	bcc @ret
+	cmp #$61
+	bcc @no
+	cmp #$7b
 @ret:	rts
 @yes:	clc
 	rts
@@ -367,7 +361,7 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 ; IN:
 ;   - column: input offset
 ; OUT:
-;   - name: uppercase zero-terminated token
+;   - name: zero-terminated token
 ;   - length: token byte count
 ;   - column: offset after the token
 .proc token
@@ -763,6 +757,7 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 	beq @label
 	cmp #$5f
 	beq @label
+	and #$df
 	cmp #$41
 	bcc @separator
 	cmp #$5b
@@ -853,7 +848,9 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 @match:	lda directives,x
 	cmp #$20		; action byte terminates the name
 	bcc @matched
-	cmp name,y
+	lda name,y
+	and #$df
+	cmp directives,x
 	bne @nextword
 	inx
 	iny
@@ -996,7 +993,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; REMEMBER MACRO
 ; Records an active macro declaration's name while skipping its body.
 ; IN:
-;   - name: uppercase macro name
+;   - name: macro name
 ;   - length: macro name length
 .proc remember_macro
 @slot = r0
@@ -1058,7 +1055,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ; IS MACRO
 ; Recognizes declared macros and parameterized calls using the assembler parser.
 ; IN:
-;   - name: uppercase statement token
+;   - name: statement token
 ;   - length: token length
 ;   - column: offset following the token in mem::linebuffer
 ; OUT:
@@ -1106,7 +1103,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	jmp @next
 
 @syntax:
-	; copy and uppercase the remaining statement for the macro syntax parser
+	; copy the remaining statement for the macro syntax parser
 	lda column
 	sec
 	sbc length
@@ -1119,7 +1116,6 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	iny
 	bne @copy
 @check:	ldxy #sympage::name_buffer
-	CALLMAIN str::toupper
 	CALL FINAL_BANK_MACROS, mac::isvalid
 	bcs @done
 	cpx #$01		; a bare unknown name may still be a label
@@ -1343,10 +1339,64 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 
 ;*******************************************************************************
+; LOCAL PREFIX
+; Finds the qualifier of an @ reference at the given source column.
+; IN:
+;   - .X: byte offset of the @ on the current line
+; OUT:
+;   - mem::asmbuffer: qualifier followed by @
+;   - .Y: number of bytes before the @
+;   - .C: set if the source context could not be read
+.export __discover_local_prefix
+.proc __discover_local_prefix
+	stx ref_column
+	ldxy src::line
+	stxy ref_line
+	CALLMAIN src::pushp
+	bcs @done
+	CALL FINAL_BANK_MACROS, read_context
+	bcs @restore
+	jsr parse_line
+	lda skip
+	cmp #$ff
+	beq @restore
+
+	lda #'@'
+	sta name
+	lda #$00
+	sta name+1
+	lda #$01
+	sta length
+	jsr qualify
+	bcs @restore
+
+	ldy length
+@copy:	dey
+	lda name,y
+	sta mem::asmbuffer,y
+	tya
+	bne @copy
+	lda length
+	sec
+	sbc #$01
+	clc				; ok
+
+@restore:
+	php
+	pha
+	CALLMAIN src::popgoto
+	CALLMAIN edit::refreshline
+	pla
+	tay
+	plp
+@done:	rts
+.endproc
+
+;*******************************************************************************
 ; RESOLVE REFERENCE
 ; Looks up the name at the cursor, starting in its enclosing scope
 ; IN:
-;   - reference:  uppercase undotted token
+;   - reference:  undotted token
 ;   - ref_line:   line of the reference
 ;   - ref_column: starting column of the reference
 ; OUT:
@@ -1533,7 +1583,6 @@ worker_ptr = r8
 	beq @done
 	cmp #'.'
 	beq @done
-	uppercase_a
 	sta anchor,y
 	iny
 	cpy #$10
