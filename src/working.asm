@@ -14,7 +14,7 @@
 .segment "FASTTEXT"
 BITMAP = 1
 .import __screen_blanked
-.elseif .defined(c64) .and .defined(CART)
+.elseif .defined(c64)
 .segment "EDITMAIN"
 .else
 .RODATA

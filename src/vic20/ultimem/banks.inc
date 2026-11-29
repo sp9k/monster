@@ -90,6 +90,7 @@ IMAGE_CAPACITY   = IMAGE_PAGES * $2000
 ; undo borrows the final four image banks until an image write claims them
 UNDO_RAM_BANK    = 124
 UNDO_RAM_BANKS   = 4
+UNDO_CAPACITY    = UNDO_RAM_BANKS * $2000
 UNDO_IMAGE_PAGE  = UNDO_RAM_BANK-IMAGE_BANK
 .assert IMAGE_BANK + IMAGE_PAGES <= 128,   error, "image exceeds UltiMem RAM"
 

@@ -40,7 +40,6 @@ __buff_num_lines_copied:	.byte 0
 .CODE
 
 ; the cart builds run this code banked, so entry must go through a far-call
-.if .defined(vic20) .or .defined(CART)
 
 ;*******************************************************************************
 .macro COPYBUFFJUMP proc
@@ -62,18 +61,6 @@ __buff_pop:          COPYBUFFJUMP pop
 __buff_len:          COPYBUFFJUMP len
 __buff_reverse:      COPYBUFFJUMP reverse
 
-.else
-__buff_putch        = putch
-__buff_getch        = getch
-__buff_getline      = getline
-__buff_clear        = clear
-__buff_lastline     = lastline
-__buff_lines_copied = lines_copied
-__buff_push         = push
-__buff_pop          = pop
-__buff_len          = len
-__buff_reverse      = reverse
-.endif
 
 .segment "COPYBUFF_BSS"
 

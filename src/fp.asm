@@ -4,8 +4,8 @@
 ; BASIC ROM's floating point package.
 ;
 ; Floats are handled in the BASIC ROM's 5-byte format.  Values enter this
-; module either by parsing a literal (fp::parse) or by promoting a 16-bit
-; integer (fp::fromwide) and executed via fp::binop.
+; module through literal parsing (fp::parse) or unsigned 24-bit integer
+; promotion (fp::fromwide).
 ;*******************************************************************************
 
 FP_IMPL = 1
@@ -14,41 +14,39 @@ FP_IMPL = 1
 .include "fp.inc"
 .include "macros.inc"
 .include "zeropage.inc"
+.include "target.inc"
 
 .macpack longbranch
 
 ;*******************************************************************************
-; BASIC ROM ENTRY POINTS (VIC-20)
-; Addresses are from the VIC-20 ROM disassembly; the label names in comments
-; are the LAB_xxxx names used there.
-.if FP_SUPPORTED
+; BASIC V2 ROM entry points relative to each port's ROM base
 
 FAC1_EXP   = $61	; FAC1 exponent ($62-$65 mantissa, $66 sign)
 FAC1_SIGN  = $66
 FAC1_ROUND = $70	; rounding byte; every pack applies it
 FAC_SCRATCH_LEN = FAC1_ROUND-FAC1_EXP+1
 
-FP_GIVAYF  = $d391	; LAB_D391: signed integer .AY (A=hi) -> FAC1
-FP_FSUBM   = $d850	; LAB_D850: FAC1 = (.AY) - FAC1
-FP_FADDM   = $d867	; LAB_D867: FAC1 = FAC1 + (.AY)
-FP_FMULTM  = $da28	; LAB_DA28: FAC1 = FAC1 * (.AY)
-FP_MUL10   = $dae2	; LAB_DAE2: FAC1 = FAC1 * 10
-FP_DIV10   = $dafe	; LAB_DAFE: FAC1 = FAC1 / 10
-FP_FDIVM   = $db0f	; LAB_DB0F: FAC1 = (.AY) / FAC1
-FP_MOVFM   = $dba2	; LAB_DBA2: FAC1 = (.AY)         (A=lo, Y=hi)
-FP_MOVMF   = $dbd4	; LAB_DBD4: (.XY) = FAC1         (X=lo, Y=hi)
-FP_QINT    = $dc9b	; LAB_DC9B: FAC1 -> signed 32-bit big endian in $62-$65
-FP_ROM_INT = $dccc	; LAB_DCCC: FAC1 = INT(FAC1)
-FP_FCOMP   = $dc5b	; compare FAC1 with (.AY): -1, 0, +1
-FP_ADDIGIT = $dd7e	; LAB_DD7E: FAC1 = .A + FAC1  (.A is a binary digit 0-9)
-FP_FOUT    = $dddd	; format FAC1 at $0100 (leading space or minus)
-FP_ROM_SQRT = $df71
-FP_ROM_SIN = $e268
-FP_ROM_COS = $e261
-FP_ROM_LOG = $d9ea
-FP_ROM_EXP = $dfed
+FP_GIVAYF  = BASIC_ROM_BASE+$1391	; signed integer .AY (A=hi) -> FAC1
+FP_FSUBM   = BASIC_ROM_BASE+$1850	; FAC1 = (.AY) - FAC1
+FP_FADDM   = BASIC_ROM_BASE+$1867	; FAC1 = FAC1 + (.AY)
+FP_FMULTM  = BASIC_ROM_BASE+$1a28	; FAC1 = FAC1 * (.AY)
+FP_MUL10   = BASIC_ROM_BASE+$1ae2	; FAC1 = FAC1 * 10
+FP_DIV10   = BASIC_ROM_BASE+$1afe	; FAC1 = FAC1 / 10
+FP_FDIVM   = BASIC_ROM_BASE+$1b0f	; FAC1 = (.AY) / FAC1
+FP_MOVFM   = BASIC_ROM_BASE+$1ba2	; FAC1 = (.AY)         (A=lo, Y=hi)
+FP_MOVMF   = BASIC_ROM_BASE+$1bd4	; (.XY) = FAC1         (X=lo, Y=hi)
+FP_QINT    = BASIC_ROM_BASE+$1c9b	; FAC1 -> signed 32-bit integer in $62-$65
+FP_ROM_INT = BASIC_ROM_BASE+$1ccc	; FAC1 = INT(FAC1)
+FP_FCOMP   = BASIC_ROM_BASE+$1c5b	; compare FAC1 with (.AY): -1, 0, +1
+FP_ADDIGIT = BASIC_ROM_BASE+$1d7e	; FAC1 += digit in .A
+FP_FOUT    = BASIC_ROM_BASE+$1ddd	; format FAC1 at $0100 (leading space or minus)
+FP_ROM_SQRT = BASIC_ROM_BASE+$1f71
+FP_ROM_SIN = BASIC_ROM_COS+$07
+FP_ROM_COS = BASIC_ROM_COS
+FP_ROM_LOG = BASIC_ROM_BASE+$19ea
+FP_ROM_EXP = BASIC_ROM_BASE+$1fed
 
-BASIC_IERROR = $0300	; vector LAB_C437 jumps through to report an error
+BASIC_IERROR = $0300	; BASIC error vector
 BASIC_ERR_DIV0 = $14	; BASIC error $14: division by zero
 
 ; The outer bounds of the ROM's zeropage use.  Nothing it can reach from the
@@ -85,8 +83,7 @@ ZPSAVE_MAX = 45		; the largest of the sets below (FPP_UNARY)
 ; IRQ SAFE
 ; Asserts that the given zeropage location is outside all of the ROM's windows.
 ; The ROM trashes those windows with interrupts enabled, so anything the IRQ
-; path touches has to live elsewhere (see (3) above; the handler itself is in
-; vic20/irq.asm)
+; path touches has to live elsewhere
 .macro FP_IRQ_SAFE loc
 	.assert (loc<>ZPC_START) && ((loc<ZPA_START) || ((loc>ZPA_END) && (loc<ZPB_START)) || (loc>ZPB_END)), error, "IRQ zeropage overlaps the FP ROM's window"
 .endmacro
@@ -99,7 +96,6 @@ ZPSAVE_MAX = 45		; the largest of the sets below (FPP_UNARY)
 	FP_IRQ_SAFE r5			; blink_update's cell pointer (= keytab)
 	FP_IRQ_SAFE r6
 
-.endif
 
 ;*******************************************************************************
 .segment "FP_BSS"
@@ -113,7 +109,6 @@ __fp_arg2: .res FP_SIZE		; right operand for fp::binop
 .export __fp_val
 __fp_val:  .res FP_SIZE		; result of every fp:: routine
 
-.if FP_SUPPORTED
 
 tmpf:   .res FP_SIZE		; scratch packed float
 
@@ -143,7 +138,6 @@ zpsave:  .res ZPSAVE_MAX
 unarysign: .byte 0
 strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 
-.endif
 
 ;*******************************************************************************
 ; The FP code has its own segment, but it must be linked into the same bank as
@@ -162,7 +156,6 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 ;   - .C:       set on error
 .export __fp_parse
 .proc __fp_parse
-.if FP_SUPPORTED
 	lda #$00
 	sta ndigits
 	sta nfrac
@@ -264,9 +257,6 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 	pla
 @toolong:
 	RETURN_ERR ERR_OVERSIZED_OPERAND
-.else
-	RETURN_ERR ERR_INVALID_EXPRESSION
-.endif
 .endproc
 
 ;*******************************************************************************
@@ -280,7 +270,6 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 ;   - .C:      clear
 .export __fp_fromwide
 .proc __fp_fromwide
-.if FP_SUPPORTED
 	sta __fp_val
 	sta __fp_val+1
 	sty __fp_val+2
@@ -306,9 +295,6 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 	sta __fp_val+4
 	clc
 	rts
-.else
-	RETURN_ERR ERR_INVALID_EXPRESSION
-.endif
 .endproc
 
 ;*******************************************************************************
@@ -323,7 +309,6 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 ;   - .A:  error code on fractional or out-of-range value
 .export __fp_towide
 .proc __fp_towide
-.if FP_SUPPORTED
 	lda __fp_val
 	beq @zero
 	cmp #$81
@@ -365,9 +350,6 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 @fraction:
 	RETURN_ERR ERR_NOT_INTEGRAL
 @range:	RETURN_ERR ERR_OVERSIZED_OPERAND
-.else
-	RETURN_ERR ERR_INVALID_EXPRESSION
-.endif
 .endproc
 
 ;*******************************************************************************
@@ -383,30 +365,21 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 ;   - .C:      set on error
 .export __fp_binop
 .proc __fp_binop
-.if FP_SUPPORTED
 	sta fpop
 	lda #FPP_BINOP
 	jmp protect
-.else
-	RETURN_ERR ERR_INVALID_EXPRESSION
-.endif
 .endproc
 
 .export __fp_unary
 .proc __fp_unary
-.if FP_SUPPORTED
 	sta fpop
 	lda #FPP_UNARY
 	jmp protect
-.else
-	RETURN_ERR ERR_INVALID_EXPRESSION
-.endif
 .endproc
 
 .import __expr_floatstr
 .export __fp_format
 .proc __fp_format
-.if FP_SUPPORTED
 	ldx #31
 :	lda $100,x
 	sta strsave,x
@@ -424,12 +397,8 @@ strsave: .res 32		; FOUT uses the bottom of the hardware stack page
 	pla
 	plp
 	rts
-.else
-	RETURN_ERR ERR_INVALID_EXPRESSION
-.endif
 .endproc
 
-.if FP_SUPPORTED
 
 ;*******************************************************************************
 ; PROTECT
@@ -940,7 +909,6 @@ c_half: .byte $80,$00,$00,$00,$00
 	sec
 	rts
 .endproc
-.endif
 
 ;*******************************************************************************
 ; ISDIGIT

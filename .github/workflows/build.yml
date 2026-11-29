@@ -7,37 +7,35 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: ubuntu:22.04
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Install deps
-        run: |
-          apt-get update
-          apt-get install -y cc65 make nodejs python3 vice
+      - name: Checkout cc65
+        uses: actions/checkout@v4
+        with:
+          repository: cc65/cc65
+          ref: 84bcd53c4569e448a5600d0adb7b94f00ac1d408
+          path: .cc65
 
-      - name: Build exomizer
+      - name: Build cc65
         run: |
-          apt-get update
-          apt-get install -y build-essential git
-          git clone https://bitbucket.org/magli143/exomizer.git
-          cd exomizer/src
-          make
-          cp exomizer /usr/local/bin/
+          make -j2 -C .cc65 bin
+          make -j2 -C .cc65/libsrc c64 vic20
 
-      - name: Build
+      - name: Build release
         run: |
-          cd ./src
-          ./make-release.sh
+          export CC65_HOME="$GITHUB_WORKSPACE/.cc65"
+          export PATH="$CC65_HOME/bin:$PATH"
+          ./src/make-release.sh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: monster-release
+          if-no-files-found: error
           path: |
-            bin/*.bin
-            bin/*.prg
-            bin/*.d81
+            bin/c64/*.crt
+            bin/vic20/*.bin
+            bin/vic20/*.prg

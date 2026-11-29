@@ -15,7 +15,7 @@
 .export __io_readerr
 .export __iec_seterr
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 __io_readerr: JUMP FINAL_BANK_FILEDIR, readerr
 __iec_seterr: JUMP FINAL_BANK_FILEDIR, seterr
 .else

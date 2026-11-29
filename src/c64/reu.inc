@@ -41,9 +41,16 @@ REU_VMEM_ROM            = $fc0000
 REU_BACKUP_ADDR         = $fb0000
 REU_BACKUP_IO           = $fa0000
 
+; dedicated editor history and changed-line bitmap
+REU_UNDO_ADDR           = $400000
+UNDO_CAPACITY           = $800000
+REU_UNDO_BITMAP         = REU_UNDO_ADDR + UNDO_CAPACITY
+
 ; SID player state
 REU_SID_ZP_ADDR         = $f90002
 REU_SID_IMAGE_ADDR      = $f91000
+
+.assert REU_UNDO_BITMAP + $2000 <= REU_SID_ZP_ADDR, error, "undo REU layout"
 
 ; address in the REU to save/restore C64 data to
 REU_TMP_ADDR            = $ff0000

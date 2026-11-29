@@ -42,7 +42,7 @@ checksum) you can use this to do so.
 Image offsets are 24-bit and begin at `$000000`. The prompt is `I$` in image mode
 and `$` in virtual mode.
 
-In image mode, `m`, `p`, `f`, `move`, `c`, `h`, `dump`, and `s` commands all operate on the
+In image mode, `m`, `mf`, `p`, `f`, `move`, `c`, `h`, `dump`, and `s` commands all operate on the
 image. Writes beyond the image's length extend it, and writing below the active image's start address
 lower the image's base to include the new bottom.
 
@@ -111,6 +111,7 @@ immediately. They may clobber active program state you are debugging.
 | `g`     | `GO`                        | continues execution, optionally at a new address     |
 | `h`     | `HUNT`                      | searches memory for a sequence of values             |
 | `m`     | `SHOW MEMORY`               | displays the contents of memory                      |
+| `mf`    | `SHOW FLOATS`               | displays memory as five-byte CBM floats              |
 | `mode`  | `ADDRESS SPACE`             | selects virtual or image memory; real is reserved   |
 | `move`  | `MOVE MEMORY`               | copies a range of memory to a new address            |
 | `new`   | `INITIALIZE BASIC`          | re-runs the BASIC warm-start process                 |
@@ -472,6 +473,22 @@ $m message message+$10
 ```
 
 Each row shows an address, eight hexadecimal bytes, and their character equivalents. Bytes outside `$20`–`$7f` are shown as dots.
+````
+
+#### Show floating-point memory
+
+`mf [start [end]]` displays 5 bytes per value of the given address range.
+The end address is exclusive. If the range doesn't contain a multiple of 5 bytes, the final row is displayed
+without the floating point value.
+
+EW
+
+````{example}
+```text
+$mf $2000 $200a
+2000: 80 00 00 00 00 .5
+2005: 81 40 00 00 00 1.5
+```
 ````
 
 #### Move memory

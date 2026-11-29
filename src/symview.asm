@@ -120,7 +120,7 @@ CUR_BANK .set FINAL_BANK_MAIN
 	sec
 .ifdef vic20
 	JUMP FINAL_BANK_VIEWERS, enter
-.elseif .defined(CART) .and .defined(c64)
+.elseif .defined(c64)
 	JUMP FINAL_BANK_DBGUI, enter
 .else
 	jmp enter
@@ -209,7 +209,6 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	stxy filename
 @value:
 	ldxy lbl
-.if FP_SUPPORTED
 	CALLMAIN lbl::getsegment
 	cmp #SEG_FLOAT
 	bne @address
@@ -223,7 +222,6 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	rts
 @address:
 	ldxy lbl
-.endif
 	CALLMAIN lbl::addr_and_mode	; get the symbol address
 	stxy addr
 	sta mode
@@ -250,7 +248,6 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 @unknown:
 	.byte "?",0
 :
-.if FP_SUPPORTED
 	lda mode
 	cmp #$02
 	bne @integer
@@ -258,7 +255,6 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	ldxy #expr::floatstr
 	rts
 @integer:
-.endif
 	lda addr
 	pha
 	lda mode

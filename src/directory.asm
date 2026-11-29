@@ -25,7 +25,7 @@
 .include "text.inc"
 .include "util.inc"
 .include "zeropage.inc"
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 .include "c64/sidplay.inc"
 .endif
 
@@ -72,7 +72,7 @@ DIR_NUM_FILE_ROWS = DIR_MAX_ROW-DIR_FILE_ROW
 .BSS
 .endif
 
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 sidmode: .byte 0
 .endif
 .ifdef ultimem
@@ -93,7 +93,7 @@ object_list = r9
 .export __dir_get_by_type, __dir_get_objects
 .export __dir_view
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 __dir_get_objects = __dir_get_by_type
 __dir_get_by_type: JUMP FINAL_BANK_FILEDIR, getbytype
 __dir_view:
@@ -409,7 +409,7 @@ __dir_get_by_type:
 	; read the next filename into the directory cache
 	jsr read_filename
 	bcs @cont		; eof -> continue
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 	ldx sidmode
 	beq :+
 	ldxy @line
@@ -598,7 +598,7 @@ __dir_get_by_type:
 	jsr scr::restore
 	lda @select
 	jsr @getname
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 	lda sidmode
 	beq :+
 	JUMPMAIN edit::load_sid
@@ -853,7 +853,7 @@ getb:	jsr krn::readst	; call READST
 	rts
 .endproc
 
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 ;*******************************************************************************
 ; SIDNAME
 ; Checks for a .sid or .psid extension with a nonempty basename. Case

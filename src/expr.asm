@@ -158,15 +158,11 @@ literal_high = r2		; get_val accumulator high byte, consumed by appendval
 ;   +7 negative base LSB  +8 negative base MSB (VAL_DIFF only)
 ;   +9 integer high byte
 ;   +10 float value (only if kind is VAL_FLOAT)
-.if FP_SUPPORTED
 OPERAND_SIZE = 10+FP_SIZE
-.else
-OPERAND_SIZE = 10
-.endif
 operands: .res $100
 
+.segment "FP_BSS"
 
-.if FP_SUPPORTED
 ;*******************************************************************************
 ; FLITERALS
 ; Pool of float literals found while parsing.  TOK_FLOAT tokens in the RPN list
@@ -185,9 +181,11 @@ fbuff: .res FP_SIZE
 ; symbol carries SEG_FLOAT and holds its index here in place of an address.
 ; The pool has to outlive pass 1 (where .EQ defines things) into pass 2, so it
 ; is cleared alongside the symbol table in asm::reset, not per expression.
-fconsts:  .res MAX_FLOAT_CONSTS*FP_SIZE
+.segment "FLOAT_CONSTS"
+fconsts: .res MAX_FLOAT_CONSTS*FP_SIZE
+
+.segment "EXPR_BSS"
 nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
-.endif
 
 .CODE
 
@@ -340,10 +338,8 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	jcs @ret
 
 	stxy @val1
-.if FP_SUPPORTED
 	jsr @finish_result	; apply the active float mode
 	jcs @ret
-.endif
 
 	; make sure stack is empty
 	lda @sp
@@ -356,10 +352,8 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	sta __expr_segment
 	lda @kind
 	sta __expr_kind
-.if FP_SUPPORTED
 	cmp #VAL_FLOAT
 	jeq @float_result
-.endif
 	cmp #VAL_ABS
 	bne @rel_result
 @abs_result:
@@ -450,12 +444,10 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	lda #$01		; force 1 byte size if we are taking '>' or '<'
 	bne @ok			; branch always
 
-.if FP_SUPPORTED
 @float_result:
 	lda #POSTPROC_NONE	; no postproc for FP results
 	sta __expr_postproc
 	lda #FP_SIZE		; floats are 5 bytes
-.endif
 
 @ok:	pha
 	lda @val1+2
@@ -524,7 +516,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	ldx @val1
 	jmp @const
 :
-.if FP_SUPPORTED
 	cmp #TOK_FLOAT
 	bne :++
 
@@ -541,7 +532,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	ldxy #$0000		; the integer half of a float operand is unused
 	jmp @valdone
 :
-.endif
 	cmp #TOK_SYMBOL_ZP
 	beq @sym
 	cmp #TOK_SYMBOL
@@ -629,15 +619,12 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	jeq @pushval_with_postproc
 	cmp #FP_NEG
 	beq @negate
-.if FP_SUPPORTED
 	cmp #FP_FLOAT
 	bcs @function
-.endif
 	jmp @byteop
 
 @negate:
 	lda @kind
-.if FP_SUPPORTED
 	cmp #VAL_FLOAT
 	bne :+
 	lda fbuff
@@ -649,7 +636,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	ldxy #$0000
 	jmp @pushval
 :
-.endif
 	cmp #VAL_ABS
 	jne @invalid_unary
 	lda #$00
@@ -667,7 +653,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	sta @segment
 	jmp @pushval
 
-.if FP_SUPPORTED
 @function:
 	lda @kind
 	cmp #VAL_FLOAT
@@ -706,10 +691,8 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	sta @kind
 	ldxy #$0000
 	jmp @pushval
-.endif
 
 @byteop:
-.if FP_SUPPORTED
 	; '<' and '>' select a byte of an integer, so coerce a float first
 	lda @kind
 	cmp #VAL_FLOAT
@@ -721,7 +704,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 :	lda #VAL_ABS
 	sta @kind
 :
-.endif
 	; if VAL_REL, this must be the last operator
 	lda @operator
 @lsb:	cmp #'<'
@@ -786,7 +768,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	lda @val1+2
 	sta @operands+9,x
 
-.if FP_SUPPORTED
 	; store the float value (only meaningful for VAL_FLOAT operands)
 	ldy #$00
 :	lda fbuff,y
@@ -795,7 +776,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	iny
 	cpy #FP_SIZE
 	bcc :-
-.endif
 
 	; update stack pointer
 	lda @sp
@@ -821,13 +801,11 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	sta @val2+2
 	ldxy @negative
 	stxy @negative2
-.if FP_SUPPORTED
 	ldy #FP_SIZE-1
 :	lda fbuff,y
 	sta fp::arg2,y
 	dey
 	bpl :-
-.endif
 	ldx #$04
 :	lda @kind,x
 	sta @kind2,x
@@ -845,13 +823,11 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	jsr @popval
 	bcs @err
 	stxy @val1
-.if FP_SUPPORTED
 	ldy #FP_SIZE-1
 :	lda fbuff,y
 	sta fp::arg1,y
 	dey
 	bpl :-
-.endif
 	ldx #$04
 :	lda @kind,x
 	sta @kind1,x
@@ -867,7 +843,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 @err:	rts
 
 @cont_eval:
-.if FP_SUPPORTED
 @check_float:
 	; if either operand is a float, operation is a float operation
 	lda @kind1
@@ -914,7 +889,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 @fmath:	jsr fp::binop
 	bcs @err
 	jmp @function_result
-.endif
 
 @int_op:
 	lda @operator		; restore operator
@@ -1094,7 +1068,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 :	sbc #OPERAND_SIZE
 	sta @sp
 
-.if FP_SUPPORTED
 	; recover the packed float that travelled with this entry
 	ldx @sp
 	ldy #$00
@@ -1104,7 +1077,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	iny
 	cpy #FP_SIZE
 	bcc :-
-.endif
 
 	ldx @sp
 	ldy #$00
@@ -1263,7 +1235,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	cmp #VAL_ABS+$01		; carry clear only when both operands are absolute
 	rts
 
-.if FP_SUPPORTED
 ;-------------------------------------------------------------------------------
 ; PROMOTE
 ; Makes sure fp::arg1 and fp::arg2 both hold the current operands as floats.
@@ -1445,7 +1416,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 
 @fr_err:
 	RETURN_ERR ERR_INVALID_EXPRESSION
-.endif
 .endproc
 
 ;*******************************************************************************
@@ -1517,11 +1487,7 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 	beq @operator
 	cmp #FP_NEG
 	bcc @invalid
-.if FP_SUPPORTED
 	cmp #FP_EXP+$01
-.else
-	cmp #FP_POS+$01
-.endif
 	bcs @invalid
 
 @operator:
@@ -1547,7 +1513,6 @@ nfconsts: .word 0	; bytes of fconsts in use (handles are byte offsets)
 ; exported without a thunk in .CODE (ROM1 has no room to spare), so callers in
 ; another bank reach them with an explicit CALL/JUMP to FINAL_BANK_EXPR, the
 ; same way they reach expr::end_on_ws.
-.if FP_SUPPORTED
 
 ;*******************************************************************************
 ; EVAL FLOAT / EVAL KEEP
@@ -1667,12 +1632,7 @@ __expr_fconst_add:
 	cmpw #MAX_FLOAT_CONSTS*FP_SIZE
 	bcs @full
 	jsr const_ptr
-	ldy #$00
-:	lda __expr_floatval,y
-	sta (@ptr),y
-	iny
-	cpy #FP_SIZE
-	bcc :-
+	STOREBLK __expr_floatval, @ptr, FP_SIZE
 	ldxy nfconsts
 	lda nfconsts
 	clc
@@ -1698,11 +1658,7 @@ __expr_fconst_get:
 	bcc :+
 	RETURN_ERR ERR_INVALID_EXPRESSION
 :	jsr const_ptr
-	ldy #FP_SIZE-1
-:	lda (@ptr),y
-	sta __expr_floatval,y
-	dey
-	bpl :-
+	LOADBLK @ptr, __expr_floatval, FP_SIZE
 	RETURN_OK
 .endproc
 
@@ -1729,38 +1685,6 @@ clr_consts:
 	sta nfconsts+1
 	clc
 	rts
-.else
-
-; Without the FP package only these two do anything: .EQ still evaluates (as an
-; integer), and clearing an empty pool is a no-op.
-.export __expr_eval_keep
-__expr_eval_keep = eval
-
-.export __expr_fconst_clr
-__expr_fconst_clr:
-	clc
-	rts
-
-; The rest are reachable only from code that is itself gated on FP_SUPPORTED.
-; They are defined so that this file still links, and report a bad expression
-; if one ever does get called.
-.export __expr_eval_float
-.export __expr_eval_bool
-.export __expr_fconst_add
-.export __expr_fconst_get
-.export __expr_fconst_read
-.export __expr_fconst_write
-.export __expr_float_format
-__expr_eval_float:
-__expr_eval_bool:
-__expr_fconst_add:
-__expr_fconst_get:
-__expr_fconst_read:
-__expr_fconst_write:
-__expr_float_format:
-	RETURN_ERR ERR_INVALID_EXPRESSION
-
-.endif
 
 ;*******************************************************************************
 ; PARSE
@@ -1782,9 +1706,7 @@ __expr_float_format:
 	sty @num_operators
 	sty @i
 	sty __expr_rpnlistlen
-.if FP_SUPPORTED
 	sty fliteralsz		; the float literal pool is per-expression
-.endif
 
 	lda (zp::line),y
 	bne :+
@@ -1854,10 +1776,8 @@ __expr_float_format:
 	beq @prefix
 	cmp #'>'
 	beq @prefix
-.if FP_SUPPORTED
 	cmp #'.'
 	beq @getoperand		; leading-dot literal is unambiguous here
-.endif
 	cmp #'-'
 	bne :+
 	lda #FP_NEG
@@ -1958,14 +1878,12 @@ __expr_float_format:
 	jmp @l0
 
 @function:
-.if FP_SUPPORTED
 	jsr get_function
 	bcs :+
 	jsr @pushop
 	bcs @ret
 	jmp @l0			; the following '(' opens the function argument
 :
-.endif
 	jsr get_operand		; have we found a valid operand?
 	bcs @ret		; no
 
@@ -2171,14 +2089,9 @@ __expr_float_format:
 	tax
 	jsr lex::value_at
 	bcs @ret
-.if FP_SUPPORTED
 	lda fliteralsz
-.else
-	lda #$00
-.endif
 	CALL FINAL_BANK_MACROS, mac::splice_arg
 	bcs @ret
-.if FP_SUPPORTED
 	lda mac::argrecord	; size of the argument's float literals
 	beq @done
 	clc
@@ -2194,14 +2107,11 @@ __expr_float_format:
 	cpy mac::argrecord
 	bne :-
 	stx fliteralsz
-.endif
 @done:	jsr inc_line
 	clc
 	rts
-.if FP_SUPPORTED
 @full:	lda #ERR_EXPRESSION_TOO_COMPLEX
 	sec
-.endif
 @ret:	rts
 .endproc
 
@@ -2250,7 +2160,6 @@ __expr_float_format:
 
 @rpndone:
 	iny
-.if FP_SUPPORTED
 	lda fliteralsz
 	sta (@dst),y
 	beq @ok
@@ -2260,10 +2169,6 @@ __expr_float_format:
 	inx
 	cpx fliteralsz
 	bne :-
-.else
-	lda #$00
-	sta (@dst),y
-.endif
 @ok:	clc
 @ret:	rts
 .endproc
@@ -2309,7 +2214,6 @@ __expr_float_format:
 ; GET FUNCTION
 ; Recognizes NAME( without reserving bare names. On success advances only
 ; over NAME and returns the unary opcode, leaving '(' for the parser.
-.if FP_SUPPORTED
 .proc get_function
 @entry=zp::expr+6
 	; sanity check that first character is a letter- if not, not a func
@@ -2363,7 +2267,6 @@ fnames:
 	.byte "sin",0,FP_SIN,"cos",0,FP_COS
 	.byte "log",0,FP_LOG,"exp",0,FP_EXP,0
 .endproc
-.endif
 
 ;*******************************************************************************
 ; GETLABEL
@@ -2454,7 +2357,6 @@ fnames:
 	lda #TOK_VALUE
 	RETURN_OK
 @lexical:
-.if FP_SUPPORTED
 	cmp #LEX_FLOAT
 	bne @notfloat
 
@@ -2489,7 +2391,6 @@ fnames:
 	RETURN_ERR ERR_EXPRESSION_TOO_COMPLEX
 
 @notfloat:
-.endif
 	cmp #LEX_WORD
 	beq @label
 	cmp #LEX_CHAR
@@ -2549,10 +2450,8 @@ fnames:
 	stxy @lbl
 	CALLMAIN lbl::getsegment
 	ldxy @lbl
-.if FP_SUPPORTED
 	cmp #SEG_FLOAT
 	beq @floatconst
-.endif
 	cmp #SEG_ABS
 	bne @chkmode
 
@@ -2570,7 +2469,6 @@ fnames:
 @abs:	lda #TOK_SYMBOL
 	RETURN_OK
 
-.if FP_SUPPORTED
 @floatconst:
 	; a named float constant: its "address" is an index into fconsts.  Copy
 	; the value into the per-expression literal pool so that it is handled
@@ -2598,7 +2496,6 @@ fnames:
 	ldy #$00
 	lda #TOK_FLOAT
 	RETURN_OK
-.endif
 .endproc
 
 ;*******************************************************************************

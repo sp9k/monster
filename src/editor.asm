@@ -207,7 +207,7 @@ getsvec: .word 0		; key handler for gets
 .export __edit_refreshline
 .export __edit_redrawline
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 __edit_init:           JUMP FINAL_BANK_EDIT, edit_init
 __edit_run:            JUMP FINAL_BANK_EDIT, edit_run
 __edit_handle_key:     JUMP FINAL_BANK_EDIT, edit_handlekey
@@ -235,8 +235,8 @@ guishrink:     JUMPMAIN gui::shrink
 guitogglehide: JUMPMAIN gui::togglehide
 guidismissall: JUMPMAIN gui::dismissall
 
-; MAIN-only editor code shares RAM beneath BASIC with GUICODE.
-; EDITCODE keeps the remaining code and cross-context data in visible RAM.
+; MAIN-only editor code shares RAM beneath cartridge and BASIC ROM with GUICODE
+; EDITCODE keeps cross-context routines and data in visible RAM
 BANKED_SEG "EDITMAIN", FINAL_BANK_EDIT
 
 .else
@@ -1812,10 +1812,8 @@ cancel = enter_command
 ;*******************************************************************************
 ; ENTER_COMMAND
 ; Enters COMMAND mode
-.ifdef ultimem
 .export __edit_enter_command = enter_command
 .export __edit_visual_pos    = visual_start_pos
-.endif
 .proc enter_command
 	lda mode
 	cmp #MODE_COMMAND
@@ -3158,7 +3156,7 @@ __edit_universal_key:
 	.byte K_BRKVIEW		; breakpoint viewer/editor (same as while debugging)
 	.byte K_WATCHVIEW	; watch viewer/editor (same as while debugging)
 	.byte K_MONITOR_WIN	; enter console in a window
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 ; music keys (c64 only)
 	.byte K_SID_VIEW	; C= + F1 (music browser)
 	.byte K_SID_TOGGLE	; C= + F3 (pause/resume music)
@@ -3184,11 +3182,11 @@ __edit_universal_key:
 .linecont -
 
 @specialvecslo: .lobytes specialvecs
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 	.lobytes sidview, __sid_toggle, sidrestart
 .endif
 @specialvecshi: .hibytes specialvecs
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 	.hibytes sidview, __sid_toggle, sidrestart
 .endif
 .POPSEG
@@ -4967,8 +4965,12 @@ write_result = @write_result
 .endproc
 
 ;*******************************************************************************
-; PART 2 of editor code + data
+; editing and navigation run in the MAIN context
+.ifdef c64
+.segment "EDITMAIN"
+.else
 .segment "EDITCODE"
+.endif
 
 clear_message = text::clrinfo
 
@@ -6633,6 +6635,8 @@ FIND_NEXTLINE = $80	; search forward on the line AFTER the current one
 	jmp sync_cur		; re-sync cursor column
 .endproc
 
+.segment "EDITCODE"
+
 ;*******************************************************************************
 ; UPDATE PROGRESS
 ; Called per instruction during assembly and as work advances during linking
@@ -6889,7 +6893,7 @@ report_error = alert::show
 ; Loads the given SID filename
 ; IN:
 ;   - .XY: filename of the .(P)SID file to load
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 .export __edit_load_sid
 .proc __edit_load_sid
 @file=r9
@@ -7512,10 +7516,8 @@ rw_commands:
 	.byte $79		; y (yank)
 	.byte $73		; s (substitute char)
 	.byte $53		; S (substitute line)
-.ifdef ultimem
 	.byte K_UNDO		; u (undo)
 	.byte K_REDO		; CTRL + r (redo)
-.endif
 ; commands below this work while in "readonly" mode (debugger)
 num_rw_commands=*-rw_commands
 
@@ -7552,18 +7554,13 @@ numcommands=*-commands
 ;-------------------------------------------------------------------------------
 ; command tables for COMMAND mode key commands
 .linecont +
-.ifdef ultimem
-.define undo_commands undo::undo, undo::redo,
-.else
-.define undo_commands
-.endif
 .define cmd_vecs \
 	insert_start, enter_insert, replace_char, replace, \
 	append_to_line, append_char, change_line, delete, delete_to_end, \
 	paste_below, paste_above, delete_char, \
 	open_line_above, open_line_below, join_line, comment_out, \
 	enter_visual, enter_visual_line, command_yank, sub_char, sub_line, \
-	undo_commands \
+	undo::undo, undo::redo, \
 	dirview, ccleft, ccright, ccup, ccdown, endofword, \
 	beginword, word_advance, home_col, last_line, \
 	home_line, ccdel, ccright, goto_end, goto_start, find_next, find_prev, \

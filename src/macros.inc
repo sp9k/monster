@@ -56,7 +56,7 @@ offset = entry-::table::entries
 ; cartridge ROM bank (c64 cart) and the main CODE segment otherwise.
 ; If `bank` is given, also declares it as the current bank (SET_CUR_BANK).
 .macro BANKED_CODE name, bank
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 .segment name
 .else
 .CODE

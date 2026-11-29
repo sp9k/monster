@@ -38,12 +38,10 @@
 
 ; jump history shares this annotation bank
 .import __jump_close, __jump_shift
-.ifdef ultimem
 .import __undo_key_begin, __undo_key_commit, __undo_discard
 .import __undo_line_changed
 .import __ERRLOG_BSS_RUN__, __ERRLOG_BSS_SIZE__
 .import __debug_breakpoint_data, __debug_breakpoint_bytes
-.endif
 
 .ifdef vic20
 CUR_BANK .set FINAL_BANK_MAIN
@@ -74,7 +72,7 @@ NAV_CHECK_ON_RETURN = ERRLOG_NAV_CHECK_ON_RETURN
 ; line number (LSB/MSB), an owner, and an error code. Owners below $80
 ; are assembly file IDs; $80+buffer identifies a live syntax error.
 ; Source close compacts these buffer IDs along with the source table.
-.ifdef ultimem
+.ifdef vic20
 .segment "SHAREBSS2"
 .else
 .BSS
@@ -95,10 +93,7 @@ __errlog_navpending: .byte NAV_NONE
 .export __errlog_editpending
 __errlog_editpending: .byte 0
 
-.ifdef ultimem
 .segment "ERRLOG_BSS"
-.endif
-.ifdef ultimem
 generation: .word 0
 dismiss_generation: .word 0
 .pushseg
@@ -126,7 +121,6 @@ __errlog_recheck_full: .byte 0
 .assert __errlog_editpending-numerrs = 3, error, "shared backup layout"
 
 .popseg
-.endif
 
 errcodes:   .res MAX_ERRORS
 errlineslo: .res MAX_ERRORS
@@ -162,16 +156,9 @@ dismissowners: .res MAX_DISMISSED
 ;  - .XY: the line number to shift
 ;  - .A:  the offset to shift
 ;  - r0:  the file ID of the file to shift within
-.ifdef ultimem
 BANKED_SEG "ERRLOG_CODE", FINAL_BANK_ERRLOG
 CUR_BANK .set FINAL_BANK_ERRLOG
-.else
-.CODE
-.endif
 .export __errlog_shift_errorsd
-.ifndef ultimem
-__errlog_shift_errorsd = shift_errorsd
-.endif
 .proc shift_errorsd
 @fileid=r0
 @line=r1
@@ -212,9 +199,6 @@ __errlog_shift_errorsd = shift_errorsd
 ;  - .A:  the offset to shift
 ;  - r0:  the file ID of the file to shift within
 .export __errlog_shift_errorsu
-.ifndef ultimem
-__errlog_shift_errorsu = shift_errorsu
-.endif
 .proc shift_errorsu
 @fileid=r0
 @line=r1
@@ -258,9 +242,6 @@ __errlog_shift_errorsu = shift_errorsu
 ;  - .X: index of the error at the given line (if one exists)
 ;  - .C: set if there is no error at the given line
 .export __errlog_getbyline
-.ifndef ultimem
-__errlog_getbyline = getbyline
-.endif
 .proc getbyline
 @line=r2
 @file=r4
@@ -290,9 +271,7 @@ __errlog_getbyline = getbyline
 .endproc
 
 .CODE
-.ifdef ultimem
 CUR_BANK .set FINAL_BANK_MAIN
-.endif
 ;*******************************************************************************
 ; MAIN-bank entry points
 .export __errlog_activate
@@ -321,18 +300,12 @@ CUR_BANK .set FINAL_BANK_MAIN
 	BANK_ENTRY errlog_table, "ERRLOG_CODE", proc
 .endmacro
 
-.ifdef ultimem
 ERRLOG_BANK = FINAL_BANK_ERRLOG
 BANK_TABLE errlog_table, ERRLOG_BANK, "ERRLOG_CODE"
 __errlog_shift_errorsd: ERRLOGJUMP shift_errorsd
 __errlog_shift_errorsu: ERRLOGJUMP shift_errorsu
 __errlog_getbyline:     ERRLOGJUMP getbyline
-.else
-ERRLOG_BANK = FINAL_BANK_DBGUI
-BANK_TABLE errlog_table, ERRLOG_BANK, "DBGUI"
-.endif
 
-.if .defined(ultimem) .or (.defined(CART) .and .defined(c64))
 __errlog_activate:      ERRLOGJUMP activate
 __errlog_clear:         ERRLOGJUMP clear
 __errlog_reset:         ERRLOGJUMP reset
@@ -356,31 +329,6 @@ __errlog_before_key:    ERRLOGJUMP before_key
 __errlog_after_key:     ERRLOGJUMP after_key
 keyhandler_vec:         ERRLOGJUMP keyhandler
 getline_vec:            ERRLOGJUMP getline
-.else
-__errlog_activate       = activate
-__errlog_clear          = clear
-__errlog_reset          = reset
-__errlog_log            = logerr
-__errlog_next           = next
-__errlog_set_live        = set_live
-__errlog_get_current     = get_current
-__errlog_inserted       = inserted
-__errlog_newline        = newline
-__errlog_cancel_newline = cancel_newline
-__errlog_insertion_mode = insertion_mode
-__errlog_deleted        = deleted
-__errlog_delete_linebreak = delete_linebreak
-__errlog_dismiss        = dismiss_current
-__errlog_undismiss      = undismiss_current
-__errlog_close_buffer   = close_buffer
-__errlog_refresh        = refresh
-__errlog_check_line     = check_line
-__errlog_show           = show
-__errlog_before_key     = before_key
-__errlog_after_key      = after_key
-keyhandler_vec    = keyhandler
-getline_vec       = getline
-.endif
 
 .PUSHSEG
 .RODATA
@@ -400,14 +348,9 @@ menu:
 .word numerrs		; pointer to number of errors
 .POPSEG
 
-.ifdef ultimem
-; The error log has its own ROM and three RAM blocks. Editor, source and
-; rendering calls cross back through their MAIN entries.
+; editor, source and rendering calls use their MAIN entries
 BANKED_SEG "ERRLOG_CODE", FINAL_BANK_ERRLOG
 CUR_BANK .set FINAL_BANK_ERRLOG
-.else
-BANKED_CODE "DBGUI", FINAL_BANK_DBGUI
-.endif
 
 ;*******************************************************************************
 ; ACTIVATE
@@ -486,14 +429,12 @@ getline:
 ; RESET
 ; Removes all errors and dismissals, and cancels pending validation.
 .proc reset
-.ifdef ultimem
 	incw dismiss_generation
 	lda dismiss_generation
 	ora dismiss_generation+1
 	bne :+
 	CALLMAIN __undo_discard
 :
-.endif
 	lda #0
 	sta numdismissed
 	; fall through to clear
@@ -503,14 +444,12 @@ getline:
 ; CLEAR
 ; Removes all errors and cancels pending validation. Dismissals are preserved.
 .proc clear
-.ifdef ultimem
 	incw generation
 	lda generation
 	ora generation+1
 	bne :+
 	CALLMAIN __undo_discard
 :
-.endif
 	lda #NAV_NONE
 	sta numerrs
 	sta __errlog_asmerrors
@@ -784,7 +723,6 @@ getline:
 @done:	rts
 .endproc
 
-.ifdef ultimem
 ;*******************************************************************************
 ; META PUT
 ; Writes one packed annotation byte
@@ -1253,7 +1191,6 @@ getline:
 	sta dbg::numbreakpoints
 	rts
 .endproc
-.endif
 
 ;*******************************************************************************
 ; GET CURRENT
@@ -1533,11 +1470,7 @@ getline:
 	ora #LIVE_BUFFER
 	sta @ownerid
 
-.ifdef ultimem
 	jsr getbyline
-.else
-	CALLMAIN __errlog_getbyline
-.endif
 
 	bcs @append
 	pla
@@ -2247,18 +2180,15 @@ getline:
 	ldxy src::line
 	pla
 	jsr set_live
-.ifdef ultimem
 	bcc :+
 	lda #$01
 	sta __errlog_recheck_full
 :
-.endif
 	pla
 	plp
 	rts
 .endproc
 
-.ifdef ultimem
 ;*******************************************************************************
 ; CLEAR LIVE CHANGED
 ; Removes stale live errors on lines marked by undo/redo replay
@@ -2338,7 +2268,6 @@ getline:
 	sta __errlog_navpending
 	rts
 .endproc
-.endif
 
 ;*******************************************************************************
 ; BEFOREKEY
@@ -2357,9 +2286,7 @@ getline:
 .proc before_key
 	; save registers
 	php
-.ifdef ultimem
 	jsr __undo_key_begin
-.endif
 	pha
 	sta navkey		; keep the key for the checks below
 	txa
@@ -2426,11 +2353,7 @@ getline:
 .proc after_key
 	jsr after_key_impl
 	CALL FINAL_BANK_SYMBOLS, lbl::end_edits
-.ifdef ultimem
 	jmp __undo_key_commit
-.else
-	rts
-.endif
 .endproc
 
 ;*******************************************************************************

@@ -680,9 +680,7 @@ cycle = __chips_cycle
 
 ;******************************************************************************
 ; chip timing routines, stored beneath I/O on cartridge builds
-.ifdef CART
 .segment "CHIPCODE"
-.endif
 
 ;******************************************************************************
 ; CAPTURE

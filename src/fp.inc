@@ -4,12 +4,6 @@ FP_INC = 1
 ;*******************************************************************************
 ; FP
 ; Floating point support built on the Commodore BASIC ROM's FP package.
-; Currently VIC-20 only
-.ifdef vic20
-.define FP_SUPPORTED 1
-.else
-.define FP_SUPPORTED 0
-.endif
 
 ; size of a CBM float (exponent + 4 mantissa bytes)
 FP_SIZE = 5

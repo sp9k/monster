@@ -2601,8 +2601,6 @@ CUR_BANK .set LABEL_CALLER_BANK
 ; OUT:
 ;  - .A: ASM_DIRECTIVE on success, error code on failure
 ;  - .C: set if a value could not be parsed
-.if FP_SUPPORTED
-
 .proc definefloat
 	JUMP FINAL_BANK_FP, definefloat_impl
 .endproc
@@ -2625,9 +2623,9 @@ CUR_BANK .set FINAL_BANK_FP
 @l0:	ldx @i
 	lda expr::floatval,x
 	ldy #$00
-	CALLMAIN writeb
+	CALL FINAL_BANK_ASM, writeb
 	bcs @ret
-	CALLMAIN incpc
+	CALL FINAL_BANK_ASM, incpc
 	inc @i
 	lda @i
 	cmp #FP_SIZE
@@ -2656,16 +2654,6 @@ CUR_BANK .set FINAL_BANK_FP
 
 .popseg
 CUR_BANK .set FP_CALLER_BANK
-
-.else
-
-;-------------------------------------------------------------------------------
-; FP not supported, just error
-.proc definefloat
-	RETURN_ERR ERR_INVALID_EXPRESSION
-.endproc
-
-.endif
 
 ;*******************************************************************************
 ; DEFINEWORD
@@ -4122,11 +4110,7 @@ directive_align: JUMP FINAL_BANK_CTX, align_impl
 ; OUT:
 ;  - .C: set if error
 .proc do_if
-.if FP_SUPPORTED
 	CALL FINAL_BANK_EXPR, expr::eval_bool
-.else
-	jsr eval_expr
-.endif
 	bcs @done
 
 	; if verifying, evaluate the condition for its syntax only
@@ -4319,7 +4303,7 @@ directive_align: JUMP FINAL_BANK_CTX, align_impl
 ;-------------------------------------------------------------------------------
 .ifdef vic20
 ifdefmasks = $8270	; $01,$02,$04,$08,$10,$20,$40,$80
-.elseif .defined(CART) .and .defined(c64)
+.elseif .defined(c64)
 ; read while banked: keep the table in the assembler's ROM bank
 ifdefmasks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 .else
@@ -4794,7 +4778,7 @@ ifdefmasks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 .export __asm_replay_repeat
 .export __asm_release_repeat
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 .CODE
 __asm_reset:        JUMP FINAL_BANK_ASM, areset
 __asm_startpass:    JUMP FINAL_BANK_ASM, startpass

@@ -23,10 +23,6 @@
 .include "../watches.inc"
 .include "../zeropage.inc"
 
-.import __BSS_LOAD__
-.import __BSS_SIZE__
-
-.ifdef CART
 .import __DATA_LOAD__,        __DATA_RUN__,        __DATA_SIZE__
 .import __IRQ_LOAD__,         __IRQ_RUN__,         __IRQ_SIZE__
 .import __BANKCODE2_LOAD__,   __BANKCODE2_RUN__,   __BANKCODE2_SIZE__
@@ -44,11 +40,9 @@
 .import __KEYDECODE_LOAD__,   __KEYDECODE_RUN__,   __KEYDECODE_SIZE__
 .import __SIDGATE_LOAD__,     __SIDGATE_RUN__,     __SIDGATE_SIZE__
 .import __CHIPCODE_LOAD__,    __CHIPCODE_RUN__,    __CHIPCODE_SIZE__
-.endif
 
 .segment "SETUP"
 
-.ifdef CART
 ;*******************************************************************************
 ; CARTRIDGE HEADER
 ; Magic Desk: 8K at $8000, autostarted by the KERNAL via the CBM80 signature
@@ -93,8 +87,7 @@
 .segment "BOOTLDR"
 ;*******************************************************************************
 ; LOADER
-; Runs from RAM.  Zeroes the RAM regions that the disk build gets zeroed by
-; its image fill, then streams the resident image from the flash banks to its
+; Runs from RAM. Clears workspace and streams the resident image to its
 ; run addresses.  The flash is laid out linearly starting at bank 1 (see
 ; link-c64-cart.config); the bank and window offset for each segment are
 ; computed from its 16-bit load address.
@@ -266,24 +259,9 @@ num_relocs=(*-relocs)/6
 
 .CODE
 
-.else	; disk build
-
-;*******************************************************************************
-; BASIC header: SYS 2061
-.word @head
-@head: .word @next
-.word .version
-.byte $9e
-.asciiz "2061"
-@next: .word 0
-
-.endif
-
 ;*******************************************************************************
 ; START
-; Common initialization.  On the disk build this runs (once) from the BOOT
-; region; on the cartridge build it is resident and also serves as the BRK
-; (warm start) handler.
+; Initializes the editor after cartridge reset or a BRK warm start.
 start:
 @dst=r0			; HIRAM clear pointer
 	sei
@@ -306,11 +284,7 @@ start:
 	bne @zerobss		; 256 bytes per page
 	inc @dst+1
 	ldx @dst+1
-.ifdef CART
 	cpx #$d8		; $d800-$dfff contains the loaded hardware simulator
-.else
-	cpx #$e0
-.endif
 	bne @zerobss
 
 	sta zp::banksp		; zero out bank stack pointer

@@ -109,7 +109,7 @@ __file_lines_read: .byte 0 ; # of physical lines consumed by the last getline
 .export __file_geterr
 .export __file_write_banner
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 __file_load_binv:    JUMP FINAL_BANK_FILEDIR, loadbinv
 __file_load_bin:     JUMP FINAL_BANK_FILEDIR, loadbin
 __file_load_src:     JUMP FINAL_BANK_FILEDIR, loadsrc

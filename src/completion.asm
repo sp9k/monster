@@ -96,6 +96,7 @@ colors       = frame_end+1
 	cmp hidden
 	bcs @column
 :	lda hidden
+
 @column:
 	sta display_from
 	lda #$00
@@ -125,6 +126,7 @@ colors       = frame_end+1
 	clc
 	adc #NAME_WIDTH-2
 	bne @pan
+
 @left:	lda display_from
 	cmp hidden
 	beq @key
@@ -156,6 +158,7 @@ colors       = frame_end+1
 	jsr page_index
 	cmpw limit
 	jcs @key
+
 	ldx selected
 	inx
 	cpx rows
@@ -182,7 +185,7 @@ colors       = frame_end+1
 @cancel:
 	jmp restore_rows
 @missing:
-	ldx #@msg_end-@msg-1
+	ldx #@msglen
 :	lda @msg,x
 	sta mem::statusinfo,x
 	dex
@@ -191,7 +194,7 @@ colors       = frame_end+1
 
 ;-------------------------------------------------------------------------------
 @msg:	.byte "no matching symbols",0
-@msg_end:
+@msglen=*-@msg
 .endproc
 
 ;*******************************************************************************
@@ -290,6 +293,7 @@ colors       = frame_end+1
 	tax
 	stxy mid
 	jsr read_name
+
 	ldy #$00
 @cmp:	cpy length
 	beq @equal
@@ -302,6 +306,7 @@ colors       = frame_end+1
 
 @equal:	lda upper
 	bne @after
+
 @before:
 	ldxy mid
 	stxy high
@@ -336,6 +341,7 @@ colors       = frame_end+1
 	iny
 :	sty frame_top		; border height until placement is known
 	sta rows
+
 	ldxy limit
 	sub16 first
 	cpy #$00
@@ -348,6 +354,7 @@ colors       = frame_end+1
 	bcc @above
 	adc frame_top		; carry set, skip cursor and upper border
 	bne @set
+
 @above:	sec
 	sbc rows
 	sbc frame_top
@@ -463,11 +470,11 @@ colors       = frame_end+1
 ; DRAW PAGE
 ; Draws the visible matches and highlights the selected row.
 .proc draw_page
-	lda #$00
-	sta clipped
 	lda top
 	sta row
 	lda #$00
+	sta clipped
+
 @loop:	jsr page_index
 	jsr read_name
 	; keep shorter names visible when paging through longer neighbors
@@ -478,14 +485,15 @@ colors       = frame_end+1
 	cmp hidden
 	bcc @start
 	beq @start
-	clc
-	adc #$01		; final page reserves a column for the left arrow
+	;sec
+	adc #$00		; +1 (final page reserves column for left arrow)
 	cmp display_from
 	bcc :+
 	lda display_from
 :	tay
 	cpy hidden
 	beq @start
+
 	lda #'<'
 	sta mem::asmbuffer+1
 	ldx #2
@@ -499,17 +507,20 @@ colors       = frame_end+1
 	inx
 	cpx #RIGHT_COL
 	bcc @name
+
 	lda lbl::namebuffer,y
 	beq @put
 	inc clipped
 	lda #'>'
 	sta mem::asmbuffer-1,x
 	bne @put
+
 @pad:	lda #' '
 :	sta mem::asmbuffer,x
 	inx
 	cpx #RIGHT_COL
 	bcc :-
+
 @put:	lda #BORDER_VBAR
 	sta mem::asmbuffer
 	sta mem::asmbuffer+RIGHT_COL
@@ -518,6 +529,7 @@ colors       = frame_end+1
 	CALLMAIN text::puts
 	jsr next_row
 	bcc @loop
+
 	; fall through to toggle_selection
 .endproc
 
@@ -535,17 +547,17 @@ colors       = frame_end+1
 
 ;*******************************************************************************
 ; APPLY
-; Replaces the rest of the cursor word, preserving the typed prefix and tail.
+; Replaces the symbol under the cursor with the selected symbol name.
 ; IN:
 ;   - lbl::namebuffer: selected symbol
-;   - length: bytes of the selected name already matched
+;   - length:          bytes of selected name already matched
 .proc apply
-	; a full display line may be the clipped prefix of a longer source line
 	CALLMAIN text::linelen
 	cpx #MAX_LINE_LEN
 	bcc @spelling
+
 	lda #MAX_LINE_LEN+1
-	sec
+	;sec
 	sbc zp::srcx
 	sta tail
 	ldxy #mem::linebuffer2

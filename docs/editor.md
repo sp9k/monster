@@ -259,7 +259,7 @@ or bottom row.
 
 Note that the viewer is read-only; it is a way to confirm _what_ the assembler
 actually recorded for a macro.  See the [Assembler](assembler.md) document for the
-`.MAC` directive and the limits on macro count and size.
+`.MAC` directive and the limits on macro count and size.  This limitation does not apply to the C64 version of Monster.
 
 #### Function (F key) commands
 

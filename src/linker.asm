@@ -214,14 +214,14 @@ segments_runaddrbank: .res MAX_SEGMENTS	; upper address byte, not physical bank
 segment_names: .res MAX_SEGMENT_NAME_LEN*MAX_SEGMENTS
 
 ; Stores absolute SEGMENT ranges as start/stop word pairs, one per fragment.
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 .pushseg
 ; Stores absolute ranges in always-visible high RAM.
 .segment "LINKER_RANGES"
 .endif
 absolute_ranges: .res MAX_LINK_FRAGMENTS*4
 absolute_ranges_end = *
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 .popseg
 .endif
 

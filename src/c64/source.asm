@@ -8,6 +8,7 @@
 .include "../errors.inc"
 .include "../macros.inc"
 .include "../zeropage.inc"
+.include "../undo.inc"
 
 .import __src_bank
 .import __src_get_filename
@@ -49,11 +50,7 @@ seglen: .word 0
 
 ;*******************************************************************************
 ; private buffer for source DMA transfers
-.ifdef CART
 .segment "SRCVARS"	; always-visible high RAM
-.else
-.DATA			; resident RAM visible during DMA
-.endif
 READ_CHUNK = 64
 readbuf: .res READ_CHUNK
 .assert (readbuf+READ_CHUNK <= $a000) .or ((readbuf >= $c000) .and (readbuf+READ_CHUNK <= $d000)), lderror, "source DMA buffer must be visible with I/O enabled"
@@ -210,6 +207,9 @@ readbuf: .res READ_CHUNK
 	jsr __src_mark_dirty	; the gap has room for the character
 	ldy cursorzp+1
 	bmi @done	; out of range
+
+	; record the accepted byte before advancing the gap
+	jsr undo::insert
 
 	; write the character to insert
 	ldy __src_bank
@@ -538,9 +538,7 @@ readbuf: .res READ_CHUNK
 ; OUT:
 ;  - (.XY): a line of text from the cursor position (0-terminated)
 .pushseg
-.ifdef CART
 .segment "GUICODE"
-.endif
 .export __src_getin
 .proc __src_getin
 	lda #LINESIZE

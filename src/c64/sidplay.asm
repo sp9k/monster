@@ -15,8 +15,6 @@ SIDPLAY_IMPL = 1
 .include "sidplay.inc"
 .macpack longbranch
 
-; The disk build has no reserved tune window.
-.ifdef CART
 .import __SIDBUFF_RUN__, __SIDBUFF_SIZE__
 .assert __SIDBUFF_RUN__ = SID_START, lderror, "SID window start mismatch"
 .assert __SIDBUFF_SIZE__ = SID_LIMIT-SID_START, lderror, "SID window size mismatch"
@@ -729,20 +727,3 @@ magic: .byte $50,$53,$49,$44
 @bad:	sec
 	rts
 .endproc
-
-.else
-;*******************************************************************************
-; NO-OP STUBS
-.CODE
-.export __sid_load, __sid_stop, __sid_toggle, __sid_restart, __sid_tick
-.export __sid_config_irq, __sid_cia_tick
-__sid_load:
-	RETURN_ERR ERR_SID_FORMAT
-__sid_stop:
-__sid_toggle:
-__sid_restart:
-__sid_tick:
-__sid_config_irq:
-__sid_cia_tick:
-	rts
-.endif

@@ -96,12 +96,10 @@ nop_handler:
 	jsr nmi::disable
 	sei
 
-.ifdef CART
 	lda #$36
 	sta $01
 	lda #$80
 	sta $de00	; hide the cartridge from the KERNAL RAM probe
-.endif
 
 	lda #$37
 	sta $01		; expose KERNAL
@@ -303,7 +301,6 @@ nop_handler:
 	jmp __run_go
 .endproc
 
-.ifdef CART
 ;*******************************************************************************
 ; CART RESTORE
 ; Streams a code template from the cartridge ROM back to its run address.
@@ -369,35 +366,6 @@ nop_handler:
 	lda #<nmi_handler_size
 	jmp cart_restore
 .endproc
-
-.else
-
-;*******************************************************************************
-; INSTALL TRAMPOLINE
-; Installs the "trampoline" code at the top of the user and debug RAM
-; This code lets us switch to the user bank and begin executing code there
-.proc install_trampoline
-	; copy the TRAMPOLINE handler to the user program and our RAM
-	ldy #<trampoline_size-1
-@l0:	lda __TRAMPOLINE_LOAD__,y
-	sta __TRAMPOLINE_RUN__,y
-	dey
-	bpl @l0
-	rts
-.endproc
-
-;*******************************************************************************
-; INSTALL NMI
-; Installs the NMI handler
-.proc install_nmi
-	ldy #<nmi_handler_size-1
-@l0:	lda __NMI_HANDLER_LOAD__,y
-	sta __NMI_HANDLER_RUN__,y
-	dey
-	bpl @l0
-	rts
-.endproc
-.endif
 
 ;*******************************************************************************
 ; INSTALL EDIT NMI
@@ -548,10 +516,8 @@ nmi_handler:
 	lda #$36
 	sta $01
 
-.ifdef CART
 	lda #$00
 	sta $de00	; bring the cartridge back
-.endif
 
 	; save the current state of the program
 	; ($0800-$ceff)
@@ -618,10 +584,8 @@ nmi_handler_size=*-nmi_handler
 trampoline:
 	sta $df01	; load program state from REU
 
-.ifdef CART
 	lda #$80
 	sta $de00	; hide the cartridge while the user program runs
-.endif
 
 TRAMPOLINE_PROG01=*+1
 	lda #$00

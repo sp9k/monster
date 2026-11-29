@@ -46,7 +46,7 @@ BREAKPOINT_ENABLED = 1
 .export __brkpt_anyinbuff
 .export __brkpt_delete_in_buff
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 __breakpoint_edit:      JUMP FINAL_BANK_DBGUI, brkptedit
 __brkpt_anyinbuff:      JUMP FINAL_BANK_DBGUI, anyinbuff
 __brkpt_delete_in_buff: JUMP FINAL_BANK_DBGUI, delete_in_buff

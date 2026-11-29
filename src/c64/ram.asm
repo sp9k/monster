@@ -23,7 +23,6 @@ __ram_mem01: .byte $34
 ; than the zp allocation allows: cart-build window flows nest up to ~6 frames
 reubankstack: .res 16
 
-.ifdef CART
 .export cur_rombank
 cur_rombank:  .byte $ff	; ROM bank of the current context ($ff = resident)
 rombankstack: .res 16	; ROM bank stack (parallels reubankstack)
@@ -56,7 +55,8 @@ codebanks:
 	.byte CART_BANK_EXPR	; $1a EXPR/FP
 	.byte CART_BANK_LABELS	; $1b paged symbol metadata
 	.byte CART_BANK_SID	; $1c SID loader/player
-.endif
+	.byte CART_BANK_ERRLOG	; $1d annotations and jump history
+	.byte CART_BANK_UNDO	; $1e undo journal
 
 ;*******************************************************************************
 .BSS
@@ -79,14 +79,11 @@ __ram_dst = reu::move_dst
 	lda #$34
 	sta __ram_mem01
 	sta $01
-.ifdef CART
 	lda #$ff
 	sta cur_rombank
-.endif
 	rts
 .endproc
 
-.ifdef CART
 ;*******************************************************************************
 ; SET CTX
 ; Activates the execution context for the given cartridge ROM bank:
@@ -107,7 +104,6 @@ __ram_dst = reu::move_dst
 	sta $01
 	rts
 .endproc
-.endif
 
 ;*******************************************************************************
 ; GET BYTE
@@ -154,10 +150,8 @@ __ram_dst = reu::move_dst
 	ldx zp::banksp
 	inc zp::banksp
 	sta reubankstack,x
-.ifdef CART
 	lda cur_rombank
 	sta rombankstack,x
-.endif
 
 	jsr inline::getarg_b	; get bank byte
 	sta reu::reuaddr+2	; set REU MSB to the target bank
@@ -167,14 +161,12 @@ __ram_dst = reu::move_dst
 
 	jsr inline::setup_done
 
-.ifdef CART
 	; activate the target's ROM bank only after the inline arguments have
 	; been read: the caller (e.g. a jump table) may live in memory that is
 	; not visible once the context switches
 	ldx reu::reuaddr+2
 	lda codebanks,x
 	jsr set_ctx
-.endif
 
 	lda @a			; restore .A
 	ldx @x			; restore .X
@@ -187,10 +179,8 @@ __ram_dst = reu::move_dst
 	ldx zp::banksp
 	lda reubankstack,x	; get the caller's bank
 	sta reu::reuaddr+2	; restore bank
-.ifdef CART
 	lda rombankstack,x	; restore the caller's execution context
 	jsr set_ctx
-.endif
 
 	lda @a			; restore .A
 	ldx @x			; restore .X

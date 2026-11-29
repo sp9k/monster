@@ -198,7 +198,7 @@ breaksave:        .res MAX_BREAKPOINTS ; backup of instructions under the BRKs
 .export __debug_remove_breakpoint
 .export __debug_removebreakpointbyid
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 __debug_gotoaddr:             JUMP FINAL_BANK_DBGUI, gotoaddr
 __debug_gotolabel:            JUMP FINAL_BANK_DBGUI, gotolabel
 __debug_load_file:            JUMP FINAL_BANK_DBGUI, loadfile

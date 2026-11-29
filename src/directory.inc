@@ -8,6 +8,6 @@
 	get_objects = __dir_get_objects
 .endscope
 
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 .import __dir_sid
 .endif

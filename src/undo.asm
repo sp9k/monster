@@ -1,6 +1,6 @@
 ;*******************************************************************************
 ; UNDO.ASM
-; Records per-buffer edits in a shared 32 KiB circular journal
+; Records per-buffer edits in a shared circular journal
 ; an insert session stays pending until command mode, save, or buffer switch
 ; only complete records contribute to head, tail, and used
 ; each record contains a 22-byte header, five-byte text changes, before/after
@@ -8,13 +8,12 @@
 ; each text change stores an operation, a 24-bit source offset, and one byte
 ; undo reads changes backward and swaps insertion with deletion
 ; redo reads changes forward and repeats the recorded operations
-; image writes to pages 28..31 clear and disable the journal until release
+; on UltiMem, the final image pages can claim the journal banks
 ;*******************************************************************************
 
 .include "config.inc"
-.ifdef ultimem
 .include "macros.inc"
-.include "ram.inc"
+.include "undo-storage.inc"
 .include "source.inc"
 .include "edit.inc"
 .include "text.inc"
@@ -23,7 +22,7 @@
 .include "zeropage.inc"
 .include "errlogconst.inc"
 
-; undo and error-log banks map the same annotation RAM
+; undo and the error log share the annotation workspace
 .import __errlog_insertmode, __errlog_deletemode
 .import __errlog_undo_snapshot, __errlog_undo_restore
 .import __errlog_undo_backup, __errlog_undo_rollback
@@ -33,20 +32,20 @@
 .import __errlog_clear_live_changed, __errlog_recheck_line
 
 .import sync_x
-.import bank_next, __src_bank, find_prev, __src_seg_len
+.import bank_next, __src_bank, find_prev, __src_seg_len, __src_data
+.importzp __src_split_page
+
+SPLIT_PAGES = __src_split_page - (>__src_data)
+HALF_PAGES = (SPLIT_PAGES / 2) - 1
 
 .macpack longbranch
 
 ;*******************************************************************************
-CAPACITY      = UNDO_RAM_BANKS*$2000
-HEADER        = 22
 TRAILER       = 2
-CHANGE        = 5
 H_SIZE        = 0
 H_STATE       = 2
 H_OWNER       = 3
 H_BEFORE      = 4
-H_AFTER       = 7
 H_OLDREV      = 10
 H_NEWREV      = 12
 H_BEFORE_ROW  = 14
@@ -56,7 +55,6 @@ H_AFTER_VIEW  = 17
 H_BEFORE_META = 18
 H_AFTER_META  = 20
 APPLIED       = $01
-INSERT        = $00
 DELETE        = $01
 OP_MASK       = $01
 
@@ -69,26 +67,21 @@ OP_MASK       = $01
 
 ;*******************************************************************************
 ; recording hooks save and restore r0..r9 around journal traversal
-scan      = r0
+scratch = r0
+.if OFFSET_BYTES = 2
+scan = r0
 remaining = r2
-io        = r8
+.else
+.segment "UNDO_VARS"
+scan:      .res OFFSET_BYTES
+remaining: .res OFFSET_BYTES
+__undo_io: .res OFFSET_BYTES
+.endif
 
-; block I/O saves and restores ra..rf around each transfer
-io_count  = ra
-io_config = rb
-io_banklo = rc
-io_bankhi = rd
-io_zplo   = re
-io_zphi   = rf
-
-; offsets above SP after SAVE_REGS or SAVE_IO finishes saving scratch
-; saved hook state: scratch, Y, X, A, P; saved I/O state: scratch, X, A, P
+; saved hook state on the stack: scratch, Y, X, A, P
 STACK_PAGE        = $0100
-HOOK_SCRATCH_SIZE = io+2-scan
+HOOK_SCRATCH_SIZE = r9+1-scratch
 HOOK_SAVED_A      = HOOK_SCRATCH_SIZE+3
-IO_SCRATCH_SIZE   = io_zphi+1-io_count
-IO_SAVED_X        = IO_SCRATCH_SIZE+1
-IO_SAVED_A        = IO_SCRATCH_SIZE+2
 
 ;*******************************************************************************
 ; MACROS
@@ -122,7 +115,7 @@ IO_SAVED_A        = IO_SCRATCH_SIZE+2
 ;  - .X: caller X register
 ;  - .Y: caller Y register
 ;  - .P: caller processor flags
-;  - scan..io+1: caller hook scratch
+;  - r0..r9: caller hook scratch
 ; OUT:
 ;  - stack: state consumed by RESTORE_REGS
 .macro SAVE_REGS
@@ -135,7 +128,7 @@ IO_SAVED_A        = IO_SCRATCH_SIZE+2
 	pha
 
 	ldx #$00
-@save:	lda scan,x
+@save:	lda scratch,x
 	pha
 	inx
 	cpx #HOOK_SCRATCH_SIZE
@@ -152,13 +145,13 @@ IO_SAVED_A        = IO_SCRATCH_SIZE+2
 ;  - .X: restored caller X register
 ;  - .Y: restored caller Y register
 ;  - .P: restored caller processor flags
-;  - scan..io+1: restored caller hook scratch
+;  - r0..r9: restored caller hook scratch
 .macro RESTORE_REGS
 .local @restore
 	ldx #HOOK_SCRATCH_SIZE-1
 @restore:
 	pla
-	sta scan,x
+	sta scratch,x
 	dex
 	bpl @restore
 	pla
@@ -171,53 +164,23 @@ IO_SAVED_A        = IO_SCRATCH_SIZE+2
 .endmacro
 
 ;*******************************************************************************
-; SAVE IO
-; saves transfer state and maps the journal fragment for block I/O
-; IN:
-;  - .A: transfer byte count
-;  - .X: transfer buffer index
-;  - io: journal offset
-; OUT:
-;  - .X: preserved transfer buffer index
-;  - .Y: zero
-;  - io_count: transfer byte count
-;  - zp::bankaddr0: mapped journal address
-;  - stack: state consumed by io_done
-.macro SAVE_IO
-.local @save
-	php
-	pha
-	txa
-	pha
-	ldx #$00
-@save:	lda io_count,x
-	pha
-	inx
-	cpx #IO_SCRATCH_SIZE
-	bne @save
-	tsx
-	lda STACK_PAGE+IO_SAVED_A,x
-	sta io_count
-	jsr map
-	tsx
-	lda STACK_PAGE+IO_SAVED_X,x
-	tax
-.endmacro
-
-;*******************************************************************************
 ; DATA
 .segment "UNDO_VARS"
+.export __undo_header = header
+.export __undo_line_pages = line_pages
+.export __undo_write_pos = write_pos
+.export __undo_fast_char = fast_char
 undo_vars:
 blocked:      .byte 0 ; image owns the journal banks
 recording:    .byte 0 ; capture source changes for this key
 replaying:    .byte 0 ; skip recording during replay or rollback
 pending:      .byte 0 ; record is open for changes before commit
-head:         .word 0 ; oldest record offset
-tail:         .word 0 ; offset after committed records
-used:         .word 0 ; committed journal byte count
-transaction:  .word 0
+head:         .res OFFSET_BYTES ; oldest record offset
+tail:         .res OFFSET_BYTES ; offset after committed records
+used:         .res OFFSET_BYTES ; committed journal byte count
+transaction:  .res OFFSET_BYTES
 size:         .word 0
-selected:     .word 0
+selected:     .res OFFSET_BYTES
 redo_pending: .res  MAX_SOURCES
 owner:        .byte 0
 operation:    .byte 0 ; replay direction: zero undo, one redo
@@ -240,7 +203,7 @@ journal_buffer: .res $40
 
 before_bytes:      .word 0
 metadata_bytes:    .word 0
-write_pos:         .word 0 ; next pending text change or annotation footer
+write_pos:         .res OFFSET_BYTES ; next pending text change or annotation footer
 transfer_ptr:      .word 0
 transfer_left:     .word 0
 transfer_read:     .byte 0
@@ -252,8 +215,8 @@ rollback_flags:    .byte 0
 rollback_reason:   .byte 0
 rollback_mode:     .byte 0
 
-walk:           .word 0
-walkend:        .word 0
+walk:           .res OFFSET_BYTES
+walkend:        .res OFFSET_BYTES
 session_lost:   .byte 0 ; recording stopped after an oversized transaction
 run_cursor:     .word 0
 run_bank:       .byte 0
@@ -268,15 +231,18 @@ undo_vars_end:
 ;*******************************************************************************
 metadata_before:  .res UNDO_META_MAX
 metadata_after:   .res UNDO_META_MAX
-metadata_restore: .res UNDO_META_MAX
+; replay reads the selected snapshot after the recording buffers are committed
+metadata_restore = metadata_after
+.ifdef vic20
 .assert * <= $4000, lderror, "annotation transfers must stay in BLK1"
+.endif
 .assert HEADER+$40 <= $100, error, "journal transfer buffer index"
 .assert UNDO_META_MAX*2+CHANGE < $400, error, "fast typing footer reserve"
+.assert RECORD_LIMIT+$400 <= $10000, error, "16-bit transaction size"
 
 ; line_pages flags initialized 256-byte blocks of line_bits
 ; each block holds 2048 line flags and is cleared on its first use per replay
 line_pages: .res  $20
-line_bits:  .res  $2000
 
 ; fast_key and fast_char are resident across all bank mappings
 .DATA
@@ -303,8 +269,10 @@ UNDO_ENTRY __undo_delete, deleted
 UNDO_ENTRY __undo_backspace, backspaced
 UNDO_ENTRY __undo_saved, saved
 UNDO_ENTRY __undo_close, closed
+.ifdef UNDO_IMAGE_PAGE
 UNDO_ENTRY __undo_claim, claim
 UNDO_ENTRY __undo_release, release
+.endif
 UNDO_ENTRY __undo_undo, undo
 UNDO_ENTRY __undo_redo, redo
 
@@ -360,12 +328,11 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 @empty:	lda #$01
 	sta fast_key
 	lda #$00
-	sta head
-	sta head+1
-	sta tail
-	sta tail+1
-	sta used
-	sta used+1
+	.repeat ::OFFSET_BYTES, byte
+	sta head+byte
+	sta tail+byte
+	sta used+byte
+	.endrepeat
 	sta pending
 	ldx #MAX_SOURCES-1
 @redo:	sta redo_pending,x
@@ -385,6 +352,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	RESTORE_REGS
 .endproc
 
+.ifdef UNDO_IMAGE_PAGE
 ;*******************************************************************************
 ; CLAIM
 ; Clears history and disables recording and replay when the image page
@@ -424,6 +392,8 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	sta blocked
 @done:	RESTORE_REGS
 .endproc
+
+.endif
 
 ;*******************************************************************************
 ; BEGIN
@@ -476,161 +446,6 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 .endproc
 
 ;*******************************************************************************
-; MAP
-; Saves the BLK2 mapping and maps the journal bank containing io
-; IN:
-;  - io: journal offset
-; OUT:
-;  - zp::bankaddr0: mapped byte address
-;  - .Y: zero
-.proc map
-	lda zp::bankaddr0
-	sta io_zplo
-	lda zp::bankaddr0+1
-	sta io_zphi
-	lda $9ff2
-	sta io_config
-	ora #$0c
-	sta $9ff2
-	lda $9ffa
-	sta io_banklo
-	lda $9ffb
-	sta io_bankhi
-	lda io+1
-	lsr
-	lsr
-	lsr
-	lsr
-	lsr
-	clc
-	adc #UNDO_RAM_BANK
-	sta $9ffa
-	lda #$00
-	sta $9ffb
-	lda io
-	sta zp::bankaddr0
-	lda io+1
-	and #$1f
-	ora #$40
-	sta zp::bankaddr0+1
-	ldy #$00
-	rts
-.endproc
-
-;*******************************************************************************
-; UNMAP
-; Restores the BLK2 mapping and byte pointer saved by map
-.proc unmap
-	lda io_banklo
-	sta $9ffa
-	lda io_bankhi
-	sta $9ffb
-	lda io_config
-	sta $9ff2
-	lda io_zplo
-	sta zp::bankaddr0
-	lda io_zphi
-	sta zp::bankaddr0+1
-	rts
-.endproc
-
-;*******************************************************************************
-; READ BLOCK
-; Copies journal bytes into header and journal_buffer
-; IN:
-;  - .A: byte count
-;  - .X: destination index relative to header
-;  - io: journal offset
-; OUT:
-;  - header/journal_buffer: bytes read at the destination index
-;  - io: next offset
-.proc read_block
-	SAVE_IO
-@loop:	lda (zp::bankaddr0),y
-	sta header,x
-	inx
-	dec io_count
-	beq io_done
-	jsr next_byte
-	jmp @loop
-.endproc
-
-;*******************************************************************************
-; WRITE BLOCK
-; Copies bytes from header and journal_buffer into the journal
-; IN:
-;  - .A: byte count
-;  - .X: source index relative to header
-;  - io: journal offset
-; OUT:
-;  - io: next offset
-.proc write_block
-	SAVE_IO
-@loop:	lda header,x
-	sta (zp::bankaddr0),y
-	inx
-	dec io_count
-	beq io_done
-	jsr next_byte
-	jmp @loop
-.endproc
-
-;*******************************************************************************
-; NEXT BYTE
-; Advances the byte pointer, switching journal banks and wrapping at the end
-; OUT:
-;  - zp::bankaddr0: next mapped byte
-.proc next_byte
-	inc zp::bankaddr0
-	bne @done
-	inc zp::bankaddr0+1
-	lda zp::bankaddr0+1
-	cmp #$60
-	bne @done
-	lda #$40
-	sta zp::bankaddr0+1
-	inc $9ffa
-	lda $9ffa
-	cmp #UNDO_RAM_BANK+UNDO_RAM_BANKS
-	bcc @done
-	lda #UNDO_RAM_BANK
-	sta $9ffa
-@done:	rts
-.endproc
-
-;*******************************************************************************
-; IO DONE
-; Advances io by the byte count, then restores the mapping and saved state
-; IN:
-;  - stack: saved scratch and caller registers
-; OUT:
-;  - .AX: preserved
-;  - io: next offset
-.proc io_done
-	tsx
-	lda STACK_PAGE+IO_SAVED_A,x
-	clc
-	adc io
-	sta io
-	lda io+1
-	adc #$00
-	and #$7f
-	sta io+1
-	jsr unmap
-	ldx #IO_SCRATCH_SIZE-1
-@restore:
-	pla
-	sta io_count,x
-	dex
-	bpl @restore
-	pla
-	tax
-	pla
-	plp
-	rts
-.endproc
-
-;*******************************************************************************
 ; READ HEADER
 ; Reads the transaction header at scan into header
 ; IN:
@@ -638,11 +453,10 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ; OUT:
 ;  - header: transaction header
 .proc read_header
-	ldxy scan
-	stxy io
+	RING_COPY io, scan
 	ldx #$00
 	lda #HEADER
-	jmp read_block
+	jmp __undo_read_block
 .endproc
 
 ;*******************************************************************************
@@ -652,11 +466,10 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - scan: journal offset
 ;  - header: transaction header
 .proc write_header
-	ldxy scan
-	stxy io
+	RING_COPY io, scan
 	ldx #$00
 	lda #HEADER
-	jmp write_block
+	jmp __undo_write_block
 .endproc
 
 ;*******************************************************************************
@@ -666,10 +479,8 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - scan: first transaction
 ;  - remaining: bytes to traverse
 .proc scan_start
-	ldxy head
-	stxy scan
-	ldxy used
-	stxy remaining
+	RING_COPY scan, head
+	RING_COPY remaining, used
 	rts
 .endproc
 
@@ -682,21 +493,8 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - scan: next transaction
 ;  - remaining: bytes left
 .proc scan_next
-	sec
-	lda remaining
-	sbc header+H_SIZE
-	sta remaining
-	lda remaining+1
-	sbc header+H_SIZE+1
-	sta remaining+1
-	clc
-	lda scan
-	adc header+H_SIZE
-	sta scan
-	lda scan+1
-	adc header+H_SIZE+1
-	and #$7f
-	sta scan+1
+	RING_SUB remaining, remaining, header+H_SIZE
+	RING_ADD scan, scan, header+H_SIZE
 	rts
 .endproc
 
@@ -710,32 +508,12 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - scan: preceding transaction
 ;  - remaining: bytes preceding that transaction
 .proc scan_prev
-	sec
-	lda scan
-	sbc #TRAILER
-	sta io
-	lda scan+1
-	sbc #$00
-	and #$7f
-	sta io+1
+	RING_SUB io, scan, #TRAILER
 	ldx #H_SIZE
 	lda #TRAILER
-	jsr read_block
-	sec
-	lda scan
-	sbc header+H_SIZE
-	sta scan
-	lda scan+1
-	sbc header+H_SIZE+1
-	and #$7f
-	sta scan+1
-	sec
-	lda remaining
-	sbc header+H_SIZE
-	sta remaining
-	lda remaining+1
-	sbc header+H_SIZE+1
-	sta remaining+1
+	jsr __undo_read_block
+	RING_SUB scan, scan, header+H_SIZE
+	RING_SUB remaining, remaining, header+H_SIZE
 	rts
 .endproc
 
@@ -748,12 +526,11 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 .proc purge_redo
 	ldx owner
 	lda redo_pending,x
-	beq @done
+	jeq @done
 	lda #$00
 	sta redo_pending,x
 	jsr scan_start
-@loop:	lda remaining
-	ora remaining+1
+@loop:	RING_TEST remaining
 	beq @trim
 	jsr read_header
 	lda header+H_OWNER
@@ -767,22 +544,17 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 @next:	jsr scan_next
 	jmp @loop
 
-@trim:	ldxy tail
-	stxy scan
-	ldxy used
-	stxy remaining
-@last:	lda remaining
-	ora remaining+1
+@trim:	RING_COPY scan, tail
+	RING_COPY remaining, used
+@last:	RING_TEST remaining
 	beq @done
 	jsr scan_prev
 	jsr read_header
 	lda header+H_OWNER
 	cmp #$ff
 	bne @done
-	ldxy scan
-	stxy tail
-	ldxy remaining
-	stxy used
+	RING_COPY tail, scan
+	RING_COPY used, remaining
 	jmp @last
 @done:	rts
 .endproc
@@ -793,16 +565,12 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ; IN:
 ;  - size: total pending bytes, including its trailer
 ; OUT:
-;  - .C: set if size is greater than or equal to CAPACITY
+;  - .C: set if size is greater than or equal to RECORD_LIMIT
 .proc make_room
 	lda size+1
-	cmp #>CAPACITY
+	cmp #>RECORD_LIMIT
 	bcs @too_big
-@check:	lda used
-	adc size
-	lda used+1
-	adc size+1
-	cmp #>CAPACITY
+	CHECK_SPACE $00
 	bcc @done
 	ldx #$00
 @save:	lda header,x
@@ -813,16 +581,10 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	jsr scan_start
 @evict:	jsr read_header
 	jsr scan_next
-	ldxy scan
-	stxy head
-	ldxy remaining
-	stxy used
+	RING_COPY head, scan
+	RING_COPY used, remaining
 	clc
-	lda used
-	adc size
-	lda used+1
-	adc size+1
-	cmp #>CAPACITY
+	CHECK_SPACE $00
 	bcs @evict
 	ldx #HEADER-1
 @restore:
@@ -853,8 +615,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - size: header, text changes and trailer bytes, excluding annotations
 .proc start_transaction
 	jsr purge_redo
-	ldxy tail
-	stxy transaction
+	RING_COPY transaction, tail
 	ldxy #HEADER+TRAILER
 	stxy size
 	jsr make_room
@@ -883,14 +644,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	sta header+H_BEFORE_VIEW
 	lda #$01
 	sta pending
-	clc
-	lda transaction
-	adc #HEADER
-	sta write_pos
-	lda transaction+1
-	adc #$00
-	and #$7f
-	sta write_pos+1
+	RING_ADD write_pos, transaction, #HEADER
 	rts
 .endproc
 
@@ -1004,14 +758,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 
 ;-------------------------------------------------------------------------------
 @previous:
-	sec
-	lda write_pos
-	sbc #CHANGE
-	sta walk
-	lda write_pos+1
-	sbc #$00
-	and #$7f
-	sta walk+1
+	RING_SUB walk, write_pos, #CHANGE
 	jsr read_change
 	lda journal_buffer
 	eor @captureop
@@ -1034,8 +781,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	lda size+1
 	sbc #$00
 	sta size+1
-	ldxy walk
-	stxy write_pos
+	RING_COPY write_pos, walk
 	jmp @done
 
 ;-------------------------------------------------------------------------------
@@ -1048,8 +794,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	inc size+1
 :	jsr make_room
 	bcs @done
-	ldxy write_pos
-	stxy io
+	RING_COPY io, write_pos
 	lda @captureop
 	sta journal_buffer
 	ldx #$02
@@ -1061,9 +806,8 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	sta journal_buffer+4
 	ldx #HEADER
 	lda #CHANGE
-	jsr write_block
-	ldxy io
-	stxy write_pos
+	jsr __undo_write_block
+	RING_COPY write_pos, io
 @done:	RESTORE_REGS
 
 ;-------------------------------------------------------------------------------
@@ -1080,8 +824,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	lda blocked
 	bne @done
 	jsr scan_start
-@purge:	lda remaining
-	ora remaining+1
+@purge:	RING_TEST remaining
 	beq @done
 	jsr read_header
 	lda header+H_OWNER
@@ -1129,12 +872,12 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	bne @pack
 	ldx #HEADER
 	lda transfer_count
-	jsr write_block
+	jsr __undo_write_block
 	jmp @next
 
 @read:	ldx #HEADER
 	lda transfer_count
-	jsr read_block
+	jsr __undo_read_block
 
 	ldy #$00
 @unpack:
@@ -1169,8 +912,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - metadata_before: pre-edit annotations
 ;  - metadata_after: post-edit annotations
 .proc write_metadata
-	ldxy write_pos
-	stxy io
+	RING_COPY io, write_pos
 	lda #$00
 	sta transfer_read
 	ldxy #metadata_before
@@ -1195,40 +937,13 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ; OUT:
 ;  - metadata_restore: selected annotations
 .proc read_metadata
-	clc
-	lda selected
-	adc header+H_SIZE
-	sta io
-	lda selected+1
-	adc header+H_SIZE+1
-	and #$7f
-	sta io+1
-	sec
-	lda io
-	sbc #TRAILER
-	sta io
-	lda io+1
-	sbc #$00
-	sta io+1
-	sec
-	lda io
-	sbc header+H_AFTER_META
-	sta io
-	lda io+1
-	sbc header+H_AFTER_META+1
-	and #$7f
-	sta io+1
+	RING_ADD io, selected, header+H_SIZE
+	RING_SUB io, io, #TRAILER
+	RING_SUB io, io, header+H_AFTER_META
 	ldx #H_AFTER_META
 	lda operation
 	bne @read
-	sec
-	lda io
-	sbc header+H_BEFORE_META
-	sta io
-	lda io+1
-	sbc header+H_BEFORE_META+1
-	and #$7f
-	sta io+1
+	RING_SUB io, io, header+H_BEFORE_META
 
 	ldx #H_BEFORE_META
 @read:	lda header,x
@@ -1290,8 +1005,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	jsr make_room
 	jcs @done
 
-	ldxy transaction
-	stxy scan
+	RING_COPY scan, transaction
 	jsr capture_cursor
 	ldxy size
 	stxy header+H_SIZE
@@ -1333,32 +1047,12 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	sta revisionhi,x
 	jsr write_metadata
 	jsr write_header
-	clc
-	lda transaction
-	adc size
-	sta tail
-	lda transaction+1
-	adc size+1
-	and #$7f
-	sta tail+1
-	sec
-	lda tail
-	sbc #TRAILER
-	sta io
-	lda tail+1
-	sbc #$00
-	and #$7f
-	sta io+1
+	RING_ADD tail, transaction, size
+	RING_SUB io, tail, #TRAILER
 	ldx #H_SIZE
 	lda #TRAILER
-	jsr write_block
-	clc
-	lda used
-	adc size
-	sta used
-	lda used+1
-	adc size+1
-	sta used+1
+	jsr __undo_write_block
+	RING_ADD used, used, size
 	lda #$00
 	sta pending
 @done:	RESTORE_REGS
@@ -1472,8 +1166,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	bne @arrays
 	jsr scan_start
 
-@loop:	lda remaining
-	ora remaining+1
+@loop:	RING_TEST remaining
 	beq @arrays
 	jsr read_header
 	lda header+H_OWNER
@@ -1560,11 +1253,10 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ; OUT:
 ;  - journal_buffer: operation, source position and source byte
 .proc read_change
-	ldxy walk
-	stxy io
+	RING_COPY io, walk
 	ldx #HEADER
 	lda #CHANGE
-	jmp read_block
+	jmp __undo_read_block
 .endproc
 
 ;*******************************************************************************
@@ -1577,21 +1269,9 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 .proc advance
 	lda operation
 	beq @back
-	clc
-	lda walk
-	adc #CHANGE
-	sta walk
-	lda walk+1
-	adc #$00
-	jmp @high
-@back:	sec
-	lda walk
-	sbc #CHANGE
-	sta walk
-	lda walk+1
-	sbc #$00
-@high:	and #$7f
-	sta walk+1
+	RING_ADD walk, walk, #CHANGE
+	rts
+@back:	RING_SUB walk, walk, #CHANGE
 	rts
 .endproc
 
@@ -1605,30 +1285,9 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - walk: first change
 ;  - walkend: first byte after the changes
 .proc bounds
-	clc
-	lda selected
-	adc #HEADER
-	sta walk
-	lda selected+1
-	adc #$00
-	and #$7f
-	sta walk+1
-	clc
-	lda selected
-	adc header+H_SIZE
-	sta walkend
-	lda selected+1
-	adc header+H_SIZE+1
-	and #$7f
-	sta walkend+1
-	sec
-	lda walkend
-	sbc #TRAILER
-	sta walkend
-	lda walkend+1
-	sbc #$00
-	and #$7f
-	sta walkend+1
+	RING_ADD walk, selected, #HEADER
+	RING_ADD walkend, selected, header+H_SIZE
+	RING_SUB walkend, walkend, #TRAILER
 	clc
 	lda header+H_BEFORE_META
 	adc header+H_AFTER_META
@@ -1636,14 +1295,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	lda header+H_BEFORE_META+1
 	adc header+H_AFTER_META+1
 	sta metadata_bytes+1
-	sec
-	lda walkend
-	sbc metadata_bytes
-	sta walkend
-	lda walkend+1
-	sbc metadata_bytes+1
-	and #$7f
-	sta walkend+1
+	RING_SUB walkend, walkend, metadata_bytes
 	rts
 .endproc
 
@@ -1652,7 +1304,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ; Compares free source banks with a split estimate for replay and rollback
 ; bounds changed offsets by the total byte count in either replay direction
 ; only segments overlapping that range can grow or split
-; reserves a split per affected segment reaching $1e00 and per $0e00 changes
+; reserves space for splits in the affected source segments
 ; IN:
 ;  - selected: transaction offset
 ;  - header: selected transaction
@@ -1679,8 +1331,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	bpl @range
 	ldxy #$0000
 	stxy @insertions
-@count:	ldxy walk
-	cmpw walkend
+@count:	RING_CMP walk, walkend
 	jeq @banks
 	incw @insertions
 	jsr read_change
@@ -1713,14 +1364,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	sta @last,x
 	dex
 	bpl @copy_high
-@next:	clc
-	lda walk
-	adc #CHANGE
-	sta walk
-	lda walk+1
-	adc #$00
-	and #$7f
-	sta walk+1
+@next:	RING_ADD walk, walk, #CHANGE
 	jmp @count
 @banks:	lda @insertions
 	ora @insertions+1
@@ -1788,7 +1432,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	lda @banklen+1
 	adc zp::srccur+1
 	sec
-	sbc #$20
+	sbc #>__src_data
 	tay
 	jmp @sum
 
@@ -1828,8 +1472,8 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	tax
 	lda @banklen+1
 	adc @insertions+1
-	; count one split when segment length plus change count reaches $1e00
-	cmp #$1e
+	; count a split when the segment and its changes reach the split page
+	cmp #<SPLIT_PAGES
 	bcc @following
 	inc @needed
 @following:
@@ -1848,9 +1492,9 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 @extra:	lda @needed
 	beq @ok
 @more:	lda @insertions+1
-	cmp #$0e
+	cmp #<HALF_PAGES
 	bcc @check
-	sbc #$0e
+	sbc #<HALF_PAGES
 	sta @insertions+1
 	inc @needed
 	jmp @more
@@ -1880,44 +1524,6 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 .proc redo
 	lda #$01
 	jmp replay
-.endproc
-
-;*******************************************************************************
-; BITMAP ADDRESS
-; Returns a bitmap byte address and clears its 256-byte block on first use
-; IN:
-;  - r0-r1: bitmap byte offset
-; OUT:
-;  - r8-r9: byte address in the annotation RAM mapping
-;  - .Y: zero
-.proc bitmap_address
-@offset=r0
-@ptr=r8
-	ldx @offset+1
-	lda line_pages,x
-	bne @address
-	inc line_pages,x
-	lda #<line_bits
-	sta @ptr
-	txa
-	clc
-	adc #>line_bits
-	sta @ptr+1
-	ldy #$00
-	lda #$00
-@clear:	sta (@ptr),y
-	iny
-	bne @clear
-@address:
-	clc
-	lda @offset
-	adc #<line_bits
-	sta @ptr
-	lda @offset+1
-	adc #>line_bits
-	sta @ptr+1
-	ldy #$00
-	rts
 .endproc
 
 ;*******************************************************************************
@@ -2023,7 +1629,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	lda @limit+1
 	sta @offset+1
 	stxy @limit
-	jsr bitmap_address
+	jsr __undo_bitmap_address
 	lda (@ptr),y
 	sta @old
 	asl
@@ -2035,7 +1641,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	cmpw @limit
 	beq @shift_done
 	incw @offset
-	jsr bitmap_address
+	jsr __undo_bitmap_address
 	lda (@ptr),y
 	plp
 	rol
@@ -2079,7 +1685,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	clc
 	php
 @delete_byte:
-	jsr bitmap_address
+	jsr __undo_bitmap_address
 	lda (@ptr),y
 	sta @old
 	plp
@@ -2131,7 +1737,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	tax
 	lda bit_masks,x
 	sta @mask
-	jsr bitmap_address
+	jsr __undo_bitmap_address
 	lda (@ptr),y
 	ora @mask
 	sta (@ptr),y
@@ -2148,6 +1754,8 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - r0-r9: preserved
 .export __undo_line_changed
 .proc __undo_line_changed
+@offset=r0
+@ptr=r8
 @mask=r2
 	SAVE_REGS
 	tsx
@@ -2162,11 +1770,11 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	lda STACK_PAGE+HOOK_SAVED_A-1,x
 	tax
 	jsr bitmap_offset
-	ldx scan+1
+	ldx @offset+1
 	lda line_pages,x
 	beq @result
-	jsr bitmap_address
-	lda (io),y
+	jsr __undo_bitmap_address
+	lda (@ptr),y
 	and @mask
 
 @result:
@@ -2185,6 +1793,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 ;  - check_current: next changed line
 ;  - .C: set if no changed lines remain
 .proc find_changed
+@ptr=r8
 @offset=r0
 @limit=r2
 @mask=r4
@@ -2211,8 +1820,8 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	sta @offset
 	inc @offset+1
 	bne @all
-@read:	jsr bitmap_address
-	lda (io),y
+@read:	jsr __undo_bitmap_address
+	lda (@ptr),y
 	and @mask
 	bne @found
 	incw @offset
@@ -2356,22 +1965,10 @@ high_masks: .byte $ff,$fe,$fc,$f8,$f0,$e0,$c0,$80
 	jsr bounds
 	lda operation
 	bne @apply
-	ldxy walk
-	lda walkend
-	sta walk
-	lda walkend+1
-	sta walk+1
-	stxy walkend
-	jsr advance
-	ldxy walk
-	stxy io
-	ldxy walkend
-	stxy walk
-	jsr advance
-	ldxy walk
-	stxy walkend
-	ldxy io
-	stxy walk
+	; undo starts at the last change and stops just before the first
+	RING_SUB io, walk, #CHANGE
+	RING_SUB walk, walkend, #CHANGE
+	RING_COPY walkend, io
 
 @apply: lda rollback_mode
 	bne @start
@@ -2390,8 +1987,7 @@ high_masks: .byte $ff,$fe,$fc,$f8,$f0,$e0,$c0,$80
 ;-------------------------------------------------------------------------------
 @start: lda #$01
 	sta replaying
-@loop:	ldxy walk
-	cmpw walkend
+@loop:	RING_CMP walk, walkend
 	beq @finish
 	jsr read_change
 	ldx #$02
@@ -2452,10 +2048,8 @@ high_masks: .byte $ff,$fe,$fc,$f8,$f0,$e0,$c0,$80
 	jsr scan_start
 	lda operation
 	bne @find
-	ldxy tail
-	stxy scan
-@find:	lda remaining
-	ora remaining+1
+	RING_COPY scan, tail
+@find:	RING_TEST remaining
 	jeq @empty
 	lda operation
 	bne :+
@@ -2467,8 +2061,7 @@ high_masks: .byte $ff,$fe,$fc,$f8,$f0,$e0,$c0,$80
 	lda header+H_STATE
 	eor operation
 	beq @next
-	ldxy scan
-	stxy selected
+	RING_COPY selected, scan
 	jmp @selected
 @next:	lda operation
 	beq @find
@@ -2516,8 +2109,7 @@ high_masks: .byte $ff,$fe,$fc,$f8,$f0,$e0,$c0,$80
 
 ;-------------------------------------------------------------------------------
 @commit:
-	ldxy selected
-	stxy scan
+	RING_COPY scan, selected
 	lda operation
 	sta header+H_STATE
 	jsr write_header
@@ -2695,7 +2287,7 @@ msg_full:               .byte "undo: source full",0
 msg_errors_full:        .byte "undo: error log full",0
 msg_annotations_full:   .byte "undo: annotations full",0
 
-; key-boundary hooks run in the error-log bank with RAM 61..63 mapped
+; key-boundary hooks run in the error-log bank
 .segment "ERRLOG_CODE"
 CUR_BANK .set FINAL_BANK_ERRLOG
 
@@ -2735,12 +2327,11 @@ CUR_BANK .set FINAL_BANK_ERRLOG
 	lda run_bank
 	cmp __src_bank
 	bne @slow
+	lda size+1
+	cmp #>(RECORD_LIMIT-$400)
+	bcs @slow
 	clc
-	lda used
-	adc size
-	lda used+1
-	adc size+1
-	cmp #$7c
+	CHECK_SPACE $400
 	bcs @slow
 
 	; use begin when the five-byte append would cross a mapped page boundary
@@ -2799,44 +2390,8 @@ CUR_BANK .set FINAL_BANK_ERRLOG
 	pha
 	tya
 	pha
-	lda zp::bankaddr0
-	pha
-	lda zp::bankaddr0+1
-	pha
-
-	; map the journal bank into BLK2, then restore annotation RAM bank 62
-	lda write_pos
-	sta zp::bankaddr0
-	lda write_pos+1
-	and #$1f
-	ora #$40
-	sta zp::bankaddr0+1
-	lda write_pos+1
-	lsr
-	lsr
-	lsr
-	lsr
-	lsr
+	jsr __undo_store_key
 	clc
-	adc #UNDO_RAM_BANK
-	sta $9ffa
-	ldy #$00
-	lda #INSERT
-	sta (zp::bankaddr0),y
-	iny
-	lda header+H_AFTER
-	sta (zp::bankaddr0),y
-	iny
-	lda header+H_AFTER+1
-	sta (zp::bankaddr0),y
-	iny
-	lda header+H_AFTER+2
-	sta (zp::bankaddr0),y
-	iny
-	lda fast_char
-	sta (zp::bankaddr0),y
-	lda #ERRLOG_RAM_BANK+1
-	sta $9ffa
 
 	inc header+H_AFTER
 	bne :+
@@ -2848,14 +2403,7 @@ CUR_BANK .set FINAL_BANK_ERRLOG
 	sta size
 	bcc :+
 	inc size+1
-:	clc
-	lda write_pos
-	adc #CHANGE
-	sta write_pos
-	lda write_pos+1
-	adc #$00
-	and #$7f
-	sta write_pos+1
+:	RING_ADD write_pos, write_pos, #CHANGE
 	lda zp::cury
 	sta header+H_AFTER_ROW
 	lda viewport::offset
@@ -2870,12 +2418,7 @@ CUR_BANK .set FINAL_BANK_ERRLOG
 	sta fast_key
 
 	pla
-	sta zp::bankaddr0+1
-	pla
-	sta zp::bankaddr0
-	pla
 	tay
 	pla
 	rts
 .endproc
-.endif

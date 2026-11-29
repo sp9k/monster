@@ -22,11 +22,7 @@ J_BUFFER   = 0
 J_LINE     = 1
 J_COLUMN   = 3
 
-.ifdef ultimem
 .segment "ERRLOG_BSS"
-.else
-.BSS
-.endif
 
 ;*******************************************************************************
 ; DATA
@@ -39,21 +35,10 @@ jumppending: .res JUMP_SIZE
 .CODE
 .export __jump_begin, __jump_commit, __jump_back, __jump_forward
 .export __jump_reset, __jump_clear_log
-.ifdef ultimem
 JUMP_BANK = FINAL_BANK_ERRLOG
 BANK_TABLE jump_table, JUMP_BANK, "ERRLOG_CODE"
-.else
-JUMP_BANK = FINAL_BANK_DBGUI
-BANK_TABLE jump_table, JUMP_BANK, "DBGUI"
-.endif
 .macro JUMPENTRY target
-.ifdef ultimem
 	BANK_ENTRY jump_table, "ERRLOG_CODE", target
-.elseif .defined(CART) .and .defined(c64)
-	JUMP JUMP_BANK, target
-.else
-	jmp target
-.endif
 .endmacro
 __jump_begin:     JUMPENTRY jump_begin
 __jump_commit:    JUMPENTRY jump_commit
@@ -62,11 +47,7 @@ __jump_forward:   JUMPENTRY jump_forward
 __jump_reset:     JUMPENTRY jump_reset
 __jump_clear_log: JUMPENTRY jump_clear_log
 
-.ifdef ultimem
 BANKED_SEG "ERRLOG_CODE", FINAL_BANK_ERRLOG
-.else
-BANKED_CODE "DBGUI", FINAL_BANK_DBGUI
-.endif
 
 ;*******************************************************************************
 ; RESET

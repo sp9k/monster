@@ -1,6 +1,10 @@
 .ifndef C64_C64_INC
 C64_C64_INC = 1
 
+; BASIC V2 math entry points
+BASIC_ROM_BASE = $a000
+BASIC_ROM_COS  = $e264
+
 .import select_bank_linker
 .import select_bank_symbols
 .import select_bank_symbol_names

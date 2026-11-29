@@ -79,7 +79,7 @@ __view_select:  JUMP FINAL_BANK_VIEWERS, select
 __view_refresh: JUMP FINAL_BANK_VIEWERS, refresh
 windraw_vec:    JUMP FINAL_BANK_VIEWERS, windraw
 enter_vec:      JUMP FINAL_BANK_VIEWERS, enter
-.elseif .defined(CART) .and .defined(c64)
+.elseif .defined(c64)
 __view_edit:    JUMP FINAL_BANK_DBGUI, viewedit
 __view_select:  JUMP FINAL_BANK_DBGUI, select
 __view_refresh: JUMP FINAL_BANK_DBGUI, refresh

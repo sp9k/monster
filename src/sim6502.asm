@@ -1384,9 +1384,7 @@ cycles_tab:
 
 .ifdef c64
 .pushseg
-.ifdef CART
 .segment "CHIPCODE"
-.endif
 indexed_high: .byte 0
 ; Dummy accesses use the same memory/I/O path as useful accesses.
 .proc dummy_zp

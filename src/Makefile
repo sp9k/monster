@@ -1,3 +1,6 @@
+ifneq ($(filter start-cart-c64,$(MAKECMDGOALS)),)
+TARGET ?= c64
+endif
 TARGET ?= vic20
 REGION ?= NTSC
 
@@ -31,7 +34,6 @@ TEST_IMAGE=test.bin
 PYTHON=python3
 CL65=cl65
 C1541=c1541
-EXOMIZER=exomizer
 
 ASMFLAGS=--asm-define $(TARGET) --asm-define $(REGION) --asm-define $(SCREEN_MODE) --asm-define DEFAULT_DEVICE=$(DEFAULT_DEVICE)
 
@@ -60,9 +62,6 @@ EXP_SRC=
 CART_IMAGE=monster.crt
 CART_PRG=monster-c64-cart.prg
 CART_TOOL=make-magicdesk-crt.py
-# Legacy disk build: include its boot image when explicitly building test.d81
-BOOT_DEP=boot.prg
-BOOT_WRITE=-write boot.prg
 endif
 
 # emulator flags for the configured REGION
@@ -115,46 +114,43 @@ ramtest: ramtest.prg ramtest.d81
 
 suite: $(TEST_IMAGE)
 
-# c64 only: build the boot disk
-disk: boot.prg monster-disk.prg
-	$(C1541) -format test,1 d81 test.d81 -attach test.d81 -write boot.prg
-
 installer.prg: installer/install.asm
 	$(CL65) -t $(TARGET) -o $@ -C installer/link-installer.config $^
 
-ASM_INCLUDES=$(wildcard *.inc $(TARGET)/*.inc $(TARGET)/$(SCREEN_MODE)/*.inc $(TARGET)/ultimem/*.inc)
+ASM_INCLUDES=$(wildcard *.inc inline/*.asm $(TARGET)/*.inc $(TARGET)/$(SCREEN_MODE)/*.inc $(TARGET)/ultimem/*.inc)
 ifeq ($(TARGET),vic20)
 ASM_INCLUDES+=version.asm VERSION
 endif
 BUILD_OPTIONS=.build-options-$(TARGET)
+CART_OPTIONS := $(ASMFLAGS) FLASHER_DEVICE=$(FLASHER_DEVICE) VERSION=$(VERSION)
+
+# Make may compare timestamps at one-second resolution. Force the link and
+# packaging steps when switching options, even for back-to-back builds.
+ifneq ($(shell cat $(BUILD_OPTIONS) 2>/dev/null),$(CART_OPTIONS))
+OPTIONS_CHANGED=FORCE
+endif
 .PHONY: FORCE
 FORCE:
 
-$(BUILD_OPTIONS): FORCE
-	@printf '%s\n' '$(ASMFLAGS) FLASHER_DEVICE=$(FLASHER_DEVICE) VERSION=$(VERSION)' > $@.tmp
-	@cmp -s $@.tmp $@ || cp $@.tmp $@
-	@$(RM) $@.tmp
+.DELETE_ON_ERROR:
 
-$(CART_PRG): $(BOOTSRC) $(SRC) $(ASM_INCLUDES) $(CART_EXTRA_DEPS) $(LINK_FILE)-cart.config Makefile $(BUILD_OPTIONS)
+$(CART_PRG): $(BOOTSRC) $(SRC) $(ASM_INCLUDES) $(CART_EXTRA_DEPS) $(LINK_FILE)-cart.config Makefile $(OPTIONS_CHANGED)
 	$(CL65) -t $(TARGET) -o $@ --asm-define CART $(ASMFLAGS) -C $(LINK_FILE)-cart.config $(BOOTSRC) $(SRC) -Ln labels.txt -v -m map.txt
+	@printf '%s\n' '$(CART_OPTIONS)' > $(BUILD_OPTIONS)
 
 monster-cart-test.prg: $(BOOTSRC) $(SRC) $(UNIT) $(ASM_INCLUDES) $(CART_EXTRA_DEPS) $(LINK_FILE)-cart.config
 	$(CL65) -t $(TARGET) -o $@ --asm-define TEST --asm-define CART $(ASMFLAGS) -C $(LINK_FILE)-cart.config $(BOOTSRC) $(SRC) $(UNIT) -Ln labels.txt -v -m map.txt
 
 # the linker output is already laid out bank-by-bank for the target's flash
 # (see the MEMORY areas in the link config); pack it into the image format
-$(CART_IMAGE): $(CART_PRG) $(CART_TOOL) VERSION
+$(CART_IMAGE): $(CART_PRG) $(CART_TOOL) VERSION $(OPTIONS_CHANGED)
 	$(PYTHON) $(CART_TOOL) $< $@ $(CART_FLAGS)
 
 $(TEST_IMAGE): monster-cart-test.prg
 	$(PYTHON) make-ultimem-cart.py $< $@
 
 ###############################################################################
-monster-disk.prg: $(BOOTSRC) $(SRC)
-	$(CL65) -t $(TARGET) -o $@ $(ASMFLAGS) -C $(LINK_FILE)-disk.config $^ -Ln labels.txt -v -m map.txt
-
-###############################################################################
-flasher.prg: flasher.asm firmware.inc macros.inc zeropage.inc monster-cart.prg Makefile $(BUILD_OPTIONS)
+flasher.prg: flasher.asm firmware.inc macros.inc zeropage.inc monster-cart.prg Makefile $(OPTIONS_CHANGED)
 	$(CL65) -t vic20 -o $@ -C vic20-asm.cfg \
 		--asm-define DEFAULT_DEVICE=$(FLASHER_DEVICE) \
 		--asm-define STANDALONE_FLASHER \
@@ -172,7 +168,7 @@ flasher/jiffy-%.o: vic20/jiffy-%.asm Makefile
 	$(CL65) -t vic20 -c --asm-define JIFFY_RAM -o $@ $<
 
 flasher/jiffy-main.o: flasher.asm firmware.inc macros.inc zeropage.inc \
-		monster-cart.prg Makefile $(BUILD_OPTIONS)
+		monster-cart.prg Makefile $(OPTIONS_CHANGED)
 	$(CL65) -t vic20 -c -o $@ \
 		--asm-define DEFAULT_DEVICE=$(FLASHER_DEVICE) \
 		--asm-define STANDALONE_FLASHER --asm-define FLASHER_JIFFY \
@@ -189,7 +185,7 @@ flasher-jiffy.d81: flasher-jiffy.prg $(UPDATE_IMAGE) Makefile
 		-write $(UPDATE_IMAGE) monster.bin
 
 ###############################################################################
-$(UPDATE_IMAGE): monster-cart.prg make-ultimem-cart.py VERSION
+$(UPDATE_IMAGE): monster-cart.prg make-ultimem-cart.py VERSION $(OPTIONS_CHANGED)
 	$(PYTHON) make-ultimem-cart.py $< $@ --version $(VERSION) --trimmed
 
 # Same non-destructive bank check as the flasher, without a flash image.
@@ -200,30 +196,20 @@ ramtest.d81: ramtest.prg Makefile
 	$(C1541) -format "ultimem ram,ur" d81 $@ -attach $@ \
 		-write ramtest.prg ramtest.prg
 
-# Split the image around the $$D000-$$DFFF I/O gap so the exomizer
-# decruncher has free RAM to work in (see makeboot-c64.py).
-boot.prg: monster-disk.prg
-	$(PYTHON) makeboot-c64.py monster-disk.prg boot-lo.prg boot-hi.prg
-	$(EXOMIZER) sfx basic -t64 -n -o $@ boot-lo.prg boot-hi.prg
+test-disk: test.d81
 
-test-disk: $(TEST_FILES)
+test.d81: $(TEST_FILES)
 	$(C1541) -format test,1 d81 test.d81 -attach test.d81 $(addprefix -write , $(TEST_FILES))
-
-test.d81: $(BOOT_DEP) $(TESTS) $(TEST_INCS) $(TEST_TXTS)
-	$(C1541) -format test,1 d81 test.d81 -attach test.d81 $(BOOT_WRITE) $(addprefix -write , $(TEST_FILES))
 
 # manual test disk for .INC cycle detection; see tests/cyclic/README.txt
 cyclic.d81: $(CYCLIC_TESTS)
 	$(C1541) -format cyclic,1 d81 cyclic.d81 -attach cyclic.d81 $(addprefix -write , $(CYCLIC_TESTS))
 
-start-disk-jiffy64: test.d81
-	$(X64) -default +warp -kernal JiffyDOS_C64.bin -sound $(EMU_REGION) -drive8type 1581 -reu -reusize 16384  -moncommands moncommands -8 test.d81
-
 start-cart-c64: monster.crt test-disk
 	$(X64) -default -sound $(EMU_REGION) -drive8type 1581 -reu -reusize 16384 -cartcrt monster.crt -moncommands moncommands -8 test.d81
 
 clean:
-	rm -f *.prg *.o test.d81 cyclic.d81 monster.d81 flasher.d81 ramtest.d81
+	rm -f *.prg *.o test.d81 cyclic.d81 flasher.d81 ramtest.d81
 	rm -f $(CART_IMAGE) $(TEST_IMAGE)
 	rm -f flasher-jiffy.d81 flasher/*.o
 	rm -f vic20/*.o vic20/ultimem/*.o vic20/hard8x8/*.o vic20/soft4x8/*.o c64/*.o

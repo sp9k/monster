@@ -129,9 +129,7 @@ debuginfo_end:
 .export __debug_prepare_files, __debug_dump_files, __debug_load_files
 .export __debug_local_file, __debug_global_file
 
-.if .defined(vic20) .or .defined(CART)
 .RODATA
-.endif
 
 .macro DEBUGJUMP proc
 	BANK_ENTRY debuginfo_table, "DEBUGINFO_CODE", proc

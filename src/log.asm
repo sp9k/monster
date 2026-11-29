@@ -28,7 +28,7 @@ __log_written: .byte 0
 .export __log_banner
 .export __log_close
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 ; the log routines manipulate source-buffer state and dereference caller
 ; string pointers that may only be visible in the MAIN context, so they must
 ; run at $01=$34: the thunks far-call to MAIN and the code lives in MIDRAM

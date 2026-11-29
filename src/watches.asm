@@ -79,7 +79,7 @@ __watches_watches_stophi:    .res MAX_WATCHPOINTS ; end address of watch range
 .export __watches_remove
 .export __watches_getdata
 
-.if .defined(CART) .and .defined(c64)
+.ifdef c64
 __watches_init:    JUMP FINAL_BANK_DBGUI, init
 __watches_edit:    JUMP FINAL_BANK_DBGUI, watchedit
 __watches_add:     JUMP FINAL_BANK_DBGUI, add

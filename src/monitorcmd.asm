@@ -80,10 +80,8 @@ assembly_pc:              .word 0
 assembly_invocation_num:  .word 0
 assembly_context:         .byte 0
 
-.if FP_SUPPORTED
 row_bytes:      .byte $00	; bytes per memory display row
 memformat_type: .byte MEM_FORMAT_DEFAULT
-.endif
 
 ;*******************************************************************************
 ; INCADDR
@@ -708,7 +706,6 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 .proc evaluate_value
 	CALL FINAL_BANK_EXPR, expr::eval_wide
 	bcs @ret
-.if FP_SUPPORTED
 	lda expr::kind
 	cmp #VAL_FLOAT
 	bne @integer
@@ -716,7 +713,6 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	bcs @ret
 	ldxy #expr::floatstr
 	jmp mon::puts
-.endif
 @integer:
 	lda expr::value+2
 	ora memory_mode
@@ -1651,7 +1647,6 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ; OUT:
 ;   - .A: error code on failure
 ;   - .C: set on error
-.if FP_SUPPORTED
 .proc showfloat
 	lda #FP_SIZE
 	sta row_bytes
@@ -1660,7 +1655,6 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	lda #8*FP_SIZE
 	jmp ::showmem::range
 .endproc
-.endif
 
 ;*******************************************************************************
 ; SHOWMEM
@@ -1671,13 +1665,11 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ;   - .A: error code on failure
 ;   - .C: set on error
 .proc showmem
-.if FP_SUPPORTED
 	lda #MEM_FORMAT_DEFAULT
 	sta memformat_type
 	ldx memory_mode
 	lda row_widths,x
 	sta row_bytes
-.endif
 
 	lda #8*8		; default to 8 lines (64 bytes)
 range:
@@ -1689,7 +1681,7 @@ range:
 @l0:	cmpaddr @addr, addr_hi, @stop, stop_hi
 	bcs @done
 	lda #$01
-.if .defined(hard8x8) .and FP_SUPPORTED
+.if ::LINESIZE = 22
 	ldx memformat_type
 	cpx #MEM_FORMAT_FLOAT
 	bne :+
@@ -1701,7 +1693,6 @@ range:
 	lda mon::int
 	bne @done		; SIGINT, quit
 	ldxy @addr
-.if FP_SUPPORTED
 	lda memformat_type
 	cmp #MEM_FORMAT_FLOAT	; render line as FLOAT?
 	bne :+			; no -> continue for default rendering
@@ -1711,7 +1702,6 @@ range:
 	bcs @ret
 	jmp @print
 :
-.endif
 	lda memory_mode
 	bne @image
 	CALLMAIN ui::memline
@@ -1728,12 +1718,7 @@ range:
 :	; move to address for next row
 	lda @addr
 	clc
-.if FP_SUPPORTED
 	adc row_bytes
-.else
-	ldx memory_mode
-	adc row_widths,x
-.endif
 	sta @addr
 	bcc :+
 	inc @addr+1
@@ -2880,12 +2865,11 @@ MAX_RESULT_BYTES = $02
 ;   - .XY: rendered text
 ;   - .A:  error code on failure
 ;   - .C:  set on error
-.if FP_SUPPORTED
 .proc float_memline
 @src=ra
 @col=rc
 @stop=zp::debuggertmp+2
-.ifdef hard8x8
+.if ::LINESIZE = 22
 @text_start=8+FP_SIZE*2
 .else
 @text_start=8+FP_SIZE*3
@@ -2945,7 +2929,7 @@ MAX_RESULT_BYTES = $02
 	pha
 	lda @col
 	asl
-.ifndef hard8x8
+.if ::LINESIZE <> 22
 	adc @col
 .endif
 	tax
@@ -2964,7 +2948,7 @@ MAX_RESULT_BYTES = $02
 ; render the 5-byte float value
 	CALL FINAL_BANK_EXPR, expr::float_format
 	bcs @ret
-.ifdef hard8x8
+.if ::LINESIZE = 22
 	jsr @rowptr
 	jsr mon::puts
 	bcc :+
@@ -2997,7 +2981,6 @@ MAX_RESULT_BYTES = $02
 	ldxy #mem::spare+2	; VIRTUAL_MODE, don't show MSB of 24-bit addr
 :	rts
 .endproc
-.endif
 
 ;*******************************************************************************
 ; IMAGE MEMLINE
@@ -3169,9 +3152,7 @@ commands:
 .byte "s",0	   ; save memory
 .byte "files",0	   ; shows all files that are loaded in debug-info
 .byte "?",0	   ; evaluate an integer or floating point expression
-.if FP_SUPPORTED
 .byte "mf",0	   ; show memory as five-byte CBM floats
-.endif
 .ifdef vic20
 .byte "update",0   ; leave Monster and run the updater
 .endif
@@ -3181,19 +3162,14 @@ commands:
 	remove_watch, list_watches, list_breakpoints, add_break_addr, \
 	add_break_line, remove_break, fill, dump, move, new, goto, compare, \
 	hunt, __dbgcmd_regs, disasm, assemble, showmem, trace, quit, step, \
-	step_over, go, backtrace, step_out, poke, savemem, show_files, evaluate_value
+	step_over, go, backtrace, step_out, poke, savemem, show_files, \
+	evaluate_value, showfloat
 .linecont -
 commandslo: .lobytes command_vectors
-.if FP_SUPPORTED
-	.lobytes showfloat
-.endif
 .ifdef vic20
 	.lobytes flash_update
 .endif
 commandshi: .hibytes command_vectors
-.if FP_SUPPORTED
-	.hibytes showfloat
-.endif
 .ifdef vic20
 	.hibytes flash_update
 .endif

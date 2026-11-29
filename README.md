@@ -7,7 +7,7 @@
 <img width="718" alt="Screenshot 2024-09-17 at 7 52 42 PM" src="https://github.com/user-attachments/assets/c8d3dae7-52f2-420b-95de-56edf8c89d2e">
 
 
-Monster is an all-in-one development system comprised of an editor, assembler, debugger, and linker all running natively on the Commodore Vic-20.
+Monster is an all-in-one development system comprised of an editor, assembler, debugger, and linker running natively on the Commodore VIC-20 and C64.
 The design philosophy is uncompromising maximalism without sacrificing efficiency or code density.
 
 Large RAM expansions have become ubiquitous on the Vic-20 in recent years, so the philosophy of
@@ -51,7 +51,8 @@ linked below.
 
 ## REQUIREMENTS
 
-Monster requires the [Ultimem](https://www.go4retro.com/products/ultimem) to function.
+The C64 version uses a Magic Desk cartridge and a 16 MiB REU.
+The VIC-20 version requires the [Ultimem](https://www.go4retro.com/products/ultimem).
 
 Much of this RAM is used to store the multiple source code buffers (up to 8), but it is also used to store code, debug-info, and other data.
 
@@ -62,56 +63,42 @@ editor and the user program.  Moreso even than small monitor cartridges, the pro
 
 ## RUNNING
 
-Prebuilt binaries can be found for all the necessary files in the `bin/` directory.
-These can also be built from source with the Makefile. Build instructions can be found in the
-next section of this README.
+Use the cartridge image for your machine’s video standard. From the repository root,
+start the C64 version in VICE with one of these commands:
 
-To run from _Disk_ find the BOOT.PRG and MASM.PRG files.
-Write these to your disk of choice and load Monster as you would any other program on your Vic-20:
-
-```
-LOAD "BOOT.PRG",8,1
-RUN
+```sh
+x64sc -ntsc -reu -reusize 16384 -cartcrt bin/c64/monster-ntsc.crt
+x64sc -pal  -reu -reusize 16384 -cartcrt bin/c64/monster-pal.crt
 ```
 
-The cartridge binary, `monster.bin`, can be flashed to your Ultimem to boot Monster directly from ROM.
+Attach a work disk to drive 8 to load and save programs. On the VIC-20, flash the
+matching image from `bin/vic20/` to your UltiMem, or run it in VICE:
 
-If you wish to run Monster in an emulator (VICE), ensure that VICE is installed on your
-machine and run `make start-disk` or `make start-cart` from the root of the project to attach the
-corresponding disk or cartridge image.
-Alternatively, simply run VICE with the `-ultimem` argument:
-
-```
-xvic -ultimem monster.bin
+```sh
+xvic -ntsc -ultimem bin/vic20/monster-ntsc.bin
 ```
 
 ## BUILD INSTRUCTIONS
 
-### DEPENDENCIES
+Install make, Python 3, and [cc65 at the revision used by CI](https://github.com/cc65/cc65/tree/84bcd53c4569e448a5600d0adb7b94f00ac1d408).
+Run these commands from the repository root.
+For a single C64 cartridge, select `NTSC` or `PAL`. The output is `src/monster.crt`.
 
- - [cc65](https://github.com/cc65/cc65) (tested with version 2.19)
- - make
- - python3 (any version should do)
+```sh
+make -C src TARGET=c64 REGION=NTSC cart
+```
 
-The build process also requires `python3` (any version should do).
+To build and package both C64 cartridges in `bin/c64/`, run:
 
-### BUILD STEPS
+```sh
+./src/make-release.sh c64
+```
 
-Clone this repo `git clone https://github.com/gummyworm/monster.git`
+To build a VIC-20 UltiMem cartridge, run:
 
-`cd` to the directory you cloned to and run `make` for the appropriate target
-
-Monster can be built for two targets: disk and cartridge.  The disk format
-is useful if you want to test on your Ultimem without erasing its firmware.
-
-The cartridge is a better choice for emulators or power users on real hardware.
-It loads significantly faster (although JiffyDOS mostly closes the gap between the two)
-
-To build the disk version, run
-`make TARGET=vic20 EXPANSION=ultimem disk`
-
-To build the cart version, run
-`make TARGET=vic20 EXPANSION=ultimem cart`
+```sh
+make -C src TARGET=vic20 REGION=NTSC cart
+```
 
 ---
 

@@ -35,6 +35,8 @@ FINAL_BANK_ASM          = $18
 FINAL_BANK_VSCREEN      = $19
 FINAL_BANK_EXPR         = $1a
 FINAL_BANK_LINKER_AUX   = $1c ; image helpers share the SID ROM bank
+FINAL_BANK_ERRLOG       = $1d
+FINAL_BANK_UNDO         = $1e
 FINAL_BANK_SID          = $1c
 FINAL_BANK_FP           = FINAL_BANK_EXPR	; FP shares the evaluator's bank
 FINAL_BANK_EDIT         = FINAL_BANK_MAIN
@@ -47,40 +49,24 @@ SYMBOL_RECORDS_REU_BANK = $1c ; records $1c, nodes $1d, indexes $1e, names $1f-$
 ; currently being assembled runs from.  CALL/JUMP compare a target's bank
 ; against this to decide whether a call is "near" (same bank -> emit a bare
 ; jsr/jmp with no bank switching at all) or "far" (route through the __ram_call
-; trampoline, which switches the REU data bank and, on the cart build, the
-; cartridge ROM bank around the call and restores them afterwards).
+; trampoline, which switches the REU data bank and the cartridge ROM bank
+; around the call and restores them afterwards).
 ;
 ; CUR_BANK is a redefinable (.set) symbol so that a module can declare its bank
 ; once near the top of the file, and multi-bank modules can re-declare it before
 ; each .segment they switch to.
 ;
-; Defaults, chosen so that a module that has NOT opted in behaves exactly as it
-; did before this mechanism existed:
-;  - cart build: BANK_NONE, so every call stays far (the previous behavior was
-;    to always trampoline).  A module opts into near calls with its own
-;    `CUR_BANK .set FINAL_BANK_x`.
-;  - disk build: MAIN, since all code is resident there and only the REU data
-;    bank is ever switched.  This keeps CALLMAIN (and any same-bank call) a bare
-;    jsr, exactly as the old `.else jsr proc` path did.
+; BANK_NONE routes calls through the trampoline until a bank is declared.
 BANK_NONE = $ff
-.ifdef CART
 CUR_BANK .set BANK_NONE
-.else
-CUR_BANK .set FINAL_BANK_MAIN
-.endif
 
 ;*******************************************************************************
 ; SET_CUR_BANK
 ; Declares the bank the following code runs from, so that same-bank CALL/JUMP
-; targets collapse to a bare jsr/jmp.  A no-op except on the c64 cart build: on
-; the disk build all code is resident (CUR_BANK stays MAIN) and on the vic20 the
-; c64 bank ids do not apply.  Put it right after the .segment/BANKED_CODE that
-; begins a banked body, and reset with `SET_CUR_BANK BANK_NONE` before any
-; resident (.CODE) block that follows.
+; targets collapse to a bare jsr/jmp. Reset to BANK_NONE before switching
+; back to resident code when the calling bank is unknown.
 .macro SET_CUR_BANK bank
-.if .defined(CART)
 CUR_BANK .set bank
-.endif
 .endmacro
 
 ;*******************************************************************************
@@ -117,9 +103,7 @@ CUR_BANK .set bank
 ;*******************************************************************************
 ; CALLMAIN / JUMPMAIN
 ; Convenience forms for targets in the MAIN bank (resident code, C64 RAM data).
-; These are just CALL/JUMP with an implicit MAIN bank: on the cart build a
-; banked caller trampolines into MAIN; a resident (MAIN) caller emits a bare
-; jsr/jmp; on the disk build everything is MAIN so they are always bare.
+; Banked callers use the trampoline. MAIN callers jump directly.
 .macro CALLMAIN proc
 	CALL FINAL_BANK_MAIN, proc
 .endmacro

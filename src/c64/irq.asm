@@ -31,11 +31,9 @@
 
 	ldxy #keydecode
 	stxy $028f		; KERNAL keyboard decode vector
-.ifdef CART
 	lda #$36
 	sta $01
 	jsr __sid_config_irq
-.endif
 
 	; restore the caller's memory context (this may be called from banked
 	; code on the cart build, e.g. via scr::unblank)
@@ -46,9 +44,7 @@
 	rts
 .endproc
 
-.ifdef CART
 .segment "KEYDECODE"
-.endif
 ;*******************************************************************************
 ; KEYDECODE
 ; Decodes CTRL shortcuts and C= + function (music) keys
@@ -80,7 +76,6 @@
 	lda #K_COMPLETE
 	bne @buffer
 :
-.ifdef CART
 	sec
 	sbc #$04		; f1/f3/f5 have consecutive matrix indexes
 	cmp #$03
@@ -89,7 +84,6 @@
 	bne @buffer
 .assert K_SID_TOGGLE = K_SID_VIEW+1, error, "SID key order"
 .assert K_SID_RESTART = K_SID_VIEW+2, error, "SID key order"
-.endif
 @normal:
 	jmp $eb48		; normal modifier/table selection
 .endproc
@@ -101,12 +95,14 @@ ctrlkeys:
 	.byte $38,$3b,$08,$0b,$10,$13,$18,$1b	; 1 2 3 4 5 6 7 8
 	.byte $1d,$2a,$22,$25,$21		; H L J K I
 	.byte $32,$2d,$28,$2b			; ; : + -
+	.byte $11				; R
 ctrl_count=*-ctrlkeys
 ctrlcodes:
 	.byte K_GOTO_BUFF1,K_GOTO_BUFF2,K_GOTO_BUFF3,K_GOTO_BUFF4
 	.byte K_GOTO_BUFF5,K_GOTO_BUFF6,K_GOTO_BUFF7,K_GOTO_BUFF8
 	.byte K_PREV_BUFF,K_NEXT_BUFF,K_WIN_DOWN,K_WIN_UP,$09
 	.byte K_NEXT_BANNER,K_PREV_BANNER,K_NEXT_PAL,K_PREV_PAL
+	.byte K_REDO
 .assert * - ctrlcodes = ctrl_count, error, "CTRL key table size"
 .segment "IRQ"
 

@@ -162,9 +162,7 @@ __discover_next_line: .word $0000
 ; Initializes the source state such that no buffers exist
 .export __src_init
 .proc __src_init
-.ifdef ultimem
 	jsr undo::init
-.endif
 	jsr jumps::reset
 	lda #$00
 	sta sp
@@ -199,9 +197,7 @@ __discover_next_line: .word $0000
 ; another source
 .export __src_save
 .proc __src_save
-.ifdef ultimem
 	jsr undo::commit
-.endif
 	; save the cursor position in the current buffer
 	ldx activesrc
 
@@ -1037,9 +1033,7 @@ __discover_next_line: .word $0000
 ;  - .A: the flags to set on the active source buffer
 .export __src_setflags
 .proc __src_setflags
-.ifdef ultimem
 	jsr undo::saved
-.endif
 
 	; replace the dirty bit and keep the buffer's scan flags
 	ldx activesrc
@@ -1064,9 +1058,7 @@ __discover_next_line: .word $0000
 	rts		; no buffer to close
 
 :
-.ifdef ultimem
 	jsr undo::close
-.endif
 	jsr errlog::close_buffer
 	lda bank
 	jsr free_chain
@@ -1172,7 +1164,7 @@ __discover_next_line: .word $0000
 .endproc
 
 .pushseg
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 .segment "EDITMAIN"
 .endif
 
@@ -1364,9 +1356,7 @@ __discover_next_line: .word $0000
 	beq @skip
 	jsr __src_atcursor
 	jsr __src_mark_dirty
-.ifdef ultimem
 	jsr undo::backspace
-.endif
 	pha
 	cmp #$0d
 	bne :+
@@ -1430,11 +1420,9 @@ __discover_next_line: .word $0000
 	jmp __src_backspace	; at end of buffer, BACKSPACE instead of DELETE
 
 @cont:	jsr __src_before_newl	; .A = char that will be deleted
-.ifdef ultimem
 	php
 	jsr undo::delete
 	plp
-.endif
 	bne :+
 	jsr on_line_deleted
 	lda #$0d		; deleted char was a newline
@@ -1916,13 +1904,11 @@ __discover_next_line: .word $0000
 ; IN:
 ;  - zp::srctmp: 24-bit source offset
 ;  - src::line: line number at that offset in the unchanged source
-.ifdef ultimem
 .export __src_restore_position
 .proc __src_restore_position
 	jsr jump
 	jmp sync_x
 .endproc
-.endif
 
 ;*******************************************************************************
 ; GOTO

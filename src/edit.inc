@@ -16,7 +16,7 @@
 .import __edit_init
 .import __edit_load
 .import __edit_open
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 .import __edit_load_sid
 .endif
 .import __edit_refresh
@@ -60,7 +60,7 @@
 	init            = __edit_init
 	load            = __edit_load
 	open            = __edit_open
-.if .defined(c64) .and .defined(CART)
+.ifdef c64
 	load_sid        = __edit_load_sid
 .endif
 	refresh         = __edit_refresh
