@@ -2279,8 +2279,8 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 ;   - src::line: line being edited
 .proc __discover_idle
 	lda src::activebuff
-	cmp #MAX_SOURCES
-	bcs @done
+	cmp src::numbuffers
+	bcs @clear
 	tax
 	lda __discover_context,x
 	bpl @prefix
@@ -2320,7 +2320,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 @stage:	jsr prepare_plan
 @clear:	lda #$00
 	sta __discover_pending
-@done:	rts
+	rts
 .endproc
 
 BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
@@ -2335,8 +2335,13 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 .export __discover_get_key
 .proc __discover_get_key
 	jsr __label_poll
-	bne @done
-	lda __discover_pending
+	beq @idle
+
+	; prepare the command's destination on the next idle poll
+	sta __discover_pending
+	rts
+
+@idle:	lda __discover_pending
 	bne @pending
 	ldx src::activebuff
 	lda __discover_context,x
@@ -2348,5 +2353,5 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	bne @empty		; input is waiting for a free edit slot
 	CALL FINAL_BANK_MACROS, __discover_idle
 @empty:	lda #$00
-@done:	rts
+	rts
 .endproc

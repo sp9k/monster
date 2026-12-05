@@ -514,10 +514,11 @@ nmi_handler:
 brk_handler:
 	lda #$3f
 	sta $9ff1		; make I/O space RW again
-	lda #FINAL_BANK_MAIN	; start of BRK handler
-	SELECT_BANK_A		; switch to DEBUGGER bank
 	lda #$00
-	sta $9ff4		; restore RAM123
+	sta $9ff4		; map Monster's RAM123 bank before reading cfg
+
+	lda #FINAL_BANK_MAIN
+	SELECT_BANK_A
 	lda #$82
 	sta $911e		; enable CA1 (RESTORE key) interrupts
 	jmp dbg::reenter	; jmp nmi_edit (when installed for editor)

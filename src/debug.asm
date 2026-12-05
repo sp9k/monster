@@ -457,26 +457,7 @@ blank   = scr::blank
 	pla
 	sta sim::pc+1
 
-.ifdef vic20
-	; check if an interrupt occurred inside the interrupt handler
-	; if it did, just RTI
-	cmp #$80
-	bcs @enter
-	cmp #$7f
-	bcc @enter
-	lda sim::pc+1
-	pha			; push return PCH
-	lda sim::pc
-	pha			; push return PCL
-	lda sim::reg_p
-	pha			; push status
-	ldx sim::reg_x
-	ldy sim::reg_y
-	lda sim::reg_a
-	rti
-.endif
-
-@enter: ; disable anything that could steal control
+	; disable anything that could steal control
 	TRACE_OFF
 
 	; undo any I/O reconfiguration done by the user program; the keyboard
