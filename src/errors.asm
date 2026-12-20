@@ -361,6 +361,10 @@ err_expression_too_complex:
 ;*******************************************************************************
 err_disk_full: .byte $22,$53,$5e,$c6,$ab,$0c,$00
 
+err_no_linked_image:
+; .byte "no linked image",0
+.byte $73,$db,$62,$4e,$59,$44,$da,$4d,$9,$c5,$0
+
 .linecont +
 .define errors \
 	err_unknown_err, \
@@ -449,7 +453,8 @@ err_disk_full: .byte $22,$53,$5e,$c6,$ab,$0c,$00
 	err_sid_format, \
 	err_sid_address, \
 	err_expression_too_complex, \
-	err_disk_full
+	err_disk_full, \
+	err_no_linked_image
 .linecont -
 errorslo: .lobytes errors
 errorshi: .hibytes errors

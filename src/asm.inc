@@ -1,4 +1,7 @@
 .import __asm_disassemble
+.import __asm_disassemble_op
+.importzp __asm_disasm_opcode
+.importzp __asm_disasm_operand
 .import __asm_endpass
 .import __asm_has_output
 .import __asm_include
@@ -10,6 +13,7 @@
 .import __asm_replay_repeat
 .import __asm_release_repeat
 .import __asm_control_flags
+.import __asm_to_drive
 .import __asm_segmentid
 .import __asm_set_pc
 .import __asm_startpass
@@ -27,6 +31,9 @@
 
 .scope asm
 	disassemble     = __asm_disassemble
+	disassemble_op  = __asm_disassemble_op
+	disasm_opcode   = __asm_disasm_opcode
+	disasm_operand  = __asm_disasm_operand
 	endpass         = __asm_endpass
 	has_output      = __asm_has_output
 	include         = __asm_include
@@ -46,6 +53,7 @@
 	section_size    = __asm_section_size
 	segment         = __asm_segmentid
 	segtype         = __asm_segtype
+	to_drive        = __asm_to_drive
 	tokenize        = __asm_tokenize
 	assemble_tokens = __asm_assemble_tokens
 	assemble_view   = __asm_assemble_view

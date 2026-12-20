@@ -18,6 +18,7 @@
 .include "cursor.inc"
 .include "debug.inc"
 .include "debuginfo.inc"
+.include "drivemem.inc"
 .include "edit.inc"
 .include "errlog.inc"
 .include "errors.inc"
@@ -74,7 +75,6 @@ target_hi:    .byte $00
 count_hi:     .byte $00
 access_hi:    .byte $00	; high byte for vmem_load / vmem_store
 mem_limit:    .res 3	; exclusive end of the selected address space
-mode_index:   .byte $00
 
 assembly_pc:              .word 0
 assembly_invocation_num:  .word 0
@@ -138,6 +138,11 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	ldx #$00
 	sty @cnt
 	sty mon::rows_printed	; init count of rows output
+
+	; discard drive memory read by the previous command
+	CALL FINAL_BANK_DRIVEMEM, drivemem::reset
+	ldy #$00
+	ldx #$00
 
 	; eat whitespace to get to the command
 @l0:	lda (zp::line),y
@@ -592,7 +597,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 @stop    = zp::debuggertmp+2
 @listlen = zp::debuggertmp+4
 @list    = exprlist
-@i       = r0
+@i       = zp::debuggertmp+5
 	jsr get_range
 	bcs @ret
 
@@ -715,8 +720,9 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	jmp mon::puts
 @integer:
 	lda expr::value+2
-	ora memory_mode
 	bne @wide
+	jsr is_extended_mode
+	beq @wide
 	ldxy expr::value
 	jmp print_word
 
@@ -817,8 +823,8 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	pha
 	lda @block1+1
 	pha
-	lda memory_mode
-	beq :+
+	jsr is_extended_mode
+	bne :+
 	lda target_hi
 	pha
 :
@@ -828,15 +834,15 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	pha
 	lda @block0+1
 	pha
-	lda memory_mode
-	beq :+
+	jsr is_extended_mode
+	bne :+
 	lda addr_hi
 	pha
 :
 
 	ldxy #@compare_msg
-	lda memory_mode
-	beq @render
+	jsr is_extended_mode
+	bne @render
 
 	; copy the image format to shared RAM for the text renderer
 	ldx #@compare_image_end-@compare_image_msg-1
@@ -1040,8 +1046,8 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	iny
 	bne :+
 	inc access_hi
-:	lda memory_mode
-	beq @word
+:	jsr is_extended_mode
+	bne @word
 	lda access_hi
 	jmp print_long
 @word:	jmp print_word	; print the address where we found the value
@@ -1102,8 +1108,8 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ;   - .A: error code on failure
 ;   - .C: set on error
 .proc disasm
-	lda memory_mode
-	beq :+
+	jsr is_extended_mode
+	bne :+
 	RETURN_ERR ERR_INVALID_COMMAND
 :
 @addr=zp::debuggertmp
@@ -1122,11 +1128,14 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 
 	lda mon::int
 	bne @done			; SIGINT, quit
+	jsr load_instruction
+	bcs @ret
 	ldxy #@buff
 	stxy r0
 	ldxy @addr
+	stxy ra
 	lda #$00			; disassemble to string
-	CALLMAIN asm::disassemble
+	CALL FINAL_BANK_ASM, asm::disassemble_op
 	bcc @ok
 
 	; if invalid, just draw a literal byte value
@@ -1154,8 +1163,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ;-------------------------------------------------------------------------------
 @drawbyte:
 	; unknown instruction
-	ldxy @addr
-	CALLMAIN vmem::load	; get the byte
+	lda asm::opcode
 	pha
 
 	; if outputting to file, don't render addresses
@@ -1250,8 +1258,8 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ;   - .A: error code on failure
 ;   - .C: set on failure
 .proc assemble
-	lda memory_mode
-	beq :+
+	jsr is_extended_mode
+	bne :+
 	RETURN_ERR ERR_INVALID_COMMAND
 :
 @addr=zp::debuggertmp
@@ -1271,6 +1279,8 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	jmp assemble_file
 
 @getop:	jsr reset_assembly_state
+	lda memory_mode		; MON_MODE_VIRTUAL or MON_MODE_DRIVE
+	sta asm::to_drive
 	lda #$01
 	sta edit::assembly_quiet
 
@@ -1368,6 +1378,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 .proc reset_assembly_state
 	lda #$00
 	sta edit::assembly_quiet
+	sta asm::to_drive
 	sta asm::mode
 	sta zp::gendebuginfo
 	lda #SEG_ABS
@@ -1558,7 +1569,9 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	RETURN_ERR ERR_SYNTAX_ERROR
 
 ;-------------------------------------------------------------------------------
-@asm:	lda #$01
+@asm:	lda memory_mode		; MON_MODE_VIRTUAL or MON_MODE_DRIVE
+	sta asm::to_drive
+	lda #$01
 	sta edit::assembly_quiet
 	CALLMAIN run::install_sigint
 	CALLMAIN scr::blank
@@ -1708,7 +1721,7 @@ range:
 	lda #$00
 	sta mem::spare+SCREEN_WIDTH	; terminate the fixed-width memory row
 	jmp @print
-@image:	jsr image_memline
+@image:	jsr render_memline
 	bcs @ret
 @print:	jsr mon::puts
 	bcc :+
@@ -2416,8 +2429,69 @@ MAX_RESULT_BYTES = $02
 .endproc
 
 ;*******************************************************************************
+; IS EXTENDED MODE
+; Checks if the monitor is in extended mode.  This is the only mode that uses
+; 24-bit addresses
+; OUT:
+;   - .Z: set if the monitor is in extended mode
+.proc is_extended_mode
+	lda memory_mode
+	cmp #MON_MODE_EXTENDED
+	rts
+.endproc
+
+;*******************************************************************************
+; LOAD INSTRUCTION
+; Reads the bytes of the instruction at the given address for disassembly
+; IN:
+;   - zp::debuggertmp: address of the instruction
+; OUT:
+;   - asm::opcode:         the opcode
+;   - asm::disasm_opcode:  the opcode
+;   - asm::disasm_operand: the 2 bytes following the opcode
+;   - .A:                  error code on failure
+;   - .C:                  set on error
+.proc load_instruction
+@addr=zp::debuggertmp
+	lda #$00
+	sta access_hi
+	ldxy @addr
+	jsr vmem_load
+	bcs @ret
+	sta asm::opcode
+
+	lda #$01
+	jsr @load_offset
+	bcs @ret
+	pha
+	lda #$02
+	jsr @load_offset
+	sta asm::disasm_operand+1
+	pla
+	bcs @err
+	sta asm::disasm_operand
+	lda asm::opcode
+	sta asm::disasm_opcode
+	rts
+
+@err:	lda asm::disasm_operand+1	; restore error code
+@ret:	rts
+
+;-------------------------------------------------------------------------------
+; load the byte at @addr + .A (wraps at the end of the address space)
+@load_offset:
+	ldy @addr+1
+	clc
+	adc @addr
+	tax
+	bcc :+
+	iny
+:	jmp vmem_load
+.endproc
+
+;*******************************************************************************
 ; VMEM_LOAD
-; Calls vmem::load or image::load for the selected mode
+; Reads a byte from the memory space for the selected mode
 ; IN:
 ;  - .XY:       low word of the address
 ;  - access_hi: high byte of the address
@@ -2425,12 +2499,21 @@ MAX_RESULT_BYTES = $02
 ;  - .A: byte read, or error code on failure
 ;  - .C: set on error
 .proc vmem_load
-	lda memory_mode
-	bne @image
+	jsr is_extended_mode
+	beq @image
 	lda access_hi
 	bne @bad
+	lda memory_mode
+	bne @drive
 	CALLMAIN vmem::load
 	RETURN_OK
+
+@drive:	; only blank the screen if the serial bus is needed
+	CALL FINAL_BANK_DRIVEMEM, drivemem::peek
+	bcs :+
+	rts
+:	jsr mon::begin_io
+	JUMP FINAL_BANK_DRIVEMEM, drivemem::load
 
 @image:	stxy image::cursor
 	lda access_hi
@@ -2441,7 +2524,7 @@ MAX_RESULT_BYTES = $02
 
 ;*******************************************************************************
 ; VMEM STORE
-; Calls vmem::store or image::store for the selected mode
+; Writes a byte to the memory space for the selected mode
 ; IN:
 ;  - .A:        byte to store
 ;  - .XY:       low word of the address
@@ -2451,13 +2534,19 @@ MAX_RESULT_BYTES = $02
 ;  - .C: set on error
 .proc vmem_store
 	pha
-	lda memory_mode
-	bne @image
+	jsr is_extended_mode
+	beq @image
 	lda access_hi
 	bne @bad
+	lda memory_mode
+	bne @drive
 	pla
 	CALLMAIN vmem::store
 	RETURN_OK
+
+@drive:	jsr mon::begin_io
+	pla
+	JUMP FINAL_BANK_DRIVEMEM, drivemem::store
 
 @image:	stxy image::cursor
 	lda access_hi
@@ -2504,95 +2593,71 @@ MAX_RESULT_BYTES = $02
 .endif
 
 ;*******************************************************************************
-; SELECT MODE
-; Selects or reports the monitor address space. Real mode is reserved.
+; ENTER EXTENDED
+; Selects the extended address space (the linked image)
 ; IN:
-;   - zp::line: mode name or empty string
+;   - zp::line: the command's arguments (must be empty)
 ; OUT:
 ;   - .A: error code on failure
-;   - .C: set on invalid or unavailable mode
-.proc select_mode
-@name=r0
-	ldy #$00
-	lda (zp::line),y
-	beq @report
-
-	ldx #$00
-@try:	stx mode_index
-	ldy #$00
-@char:	lda @names,x
-	beq @endname
-	lda (zp::line),y
-	and #$df
-	cmp @names,x
-	bne @next
-	inx
-	iny
-	bne @char
-
-;-------------------------------------------------------------------------------
-@endname:
-	lda (zp::line),y
-	beq @match
-	cmp #' '
-	bne @next
-@tail:	iny
-	lda (zp::line),y
-	beq @match
-	cmp #' '
-	beq @tail
-@next:	ldx mode_index
-@skip:	lda @names,x
-	inx
-	cmp #$00
-	bne @skip
-	cpx #@names_end-@names
-	bcc @try
-@bad:	RETURN_ERR ERR_INVALID_COMMAND
-
-;-------------------------------------------------------------------------------
-@match:
-	ldx mode_index
-	cpx #@real_name-@names
-	beq @bad
-	lda #MON_MODE_VIRTUAL
-	cpx #@image_name-@names
-	bne @set
-
+;   - .C: set if there is no linked image or arguments were given
+.proc enter_extended
 	lda image::mode
 	cmp #IMAGE_MODE_READY
-	bne @bad
-	lda #MON_MODE_IMAGE
-@set:	sta memory_mode
-	lda #$00
+	beq :+
+	RETURN_ERR ERR_NO_LINKED_IMAGE
+
+:	lda #MON_MODE_EXTENDED
+	jmp set_mode
+.endproc
+
+;*******************************************************************************
+; ENTER DRIVE
+; Selects the disk drive's memory as the address space
+; IN:
+;   - zp::line: the command's arguments (must be empty)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set if arguments were given
+.proc enter_drive
+	lda #MON_MODE_DRIVE
+	jmp set_mode
+.endproc
+
+;*******************************************************************************
+; ENTER VIRTUAL
+; Selects the simulated machine's memory as the address space
+; IN:
+;   - zp::line: the command's arguments (must be empty)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set if arguments were given
+.proc enter_virtual
+	lda #MON_MODE_VIRTUAL
+
+	; fall through to set_mode
+.endproc
+
+;*******************************************************************************
+; SET MODE
+; Selects the given address space and resets the default address
+; IN:
+;   - .A:       the MON_MODE_* to select
+;   - zp::line: the command's arguments (must be empty)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set if arguments were given
+.proc set_mode
+	ldy #$00
+	tax
+	lda (zp::line),y
+	beq :+
+	RETURN_ERR ERR_INVALID_COMMAND
+
+:	stx memory_mode
 	sta __dbgcmd_default_addr
 	sta __dbgcmd_default_addr+1
 	sta __dbgcmd_default_addr+2
-
-@report:
-	ldxy #@virtual_name
-	lda memory_mode
-	beq :+
-	ldxy #@image_name
-:	stxy @name
-
-	; copy the mode name to shared RAM before printing from the main bank
-	ldy #$00
-:	lda (@name),y
-	sta mem::spare,y
-	iny
-	cmp #$00
-	bne :-
-	ldxy #mem::spare
-	jmp mon::puts
-
-;-------------------------------------------------------------------------------
-@names:
-@virtual_name: .byte "virtual",0
-	       .byte "normal",0
-@image_name:   .byte "image",0
-@real_name:    .byte "real",0
-@names_end:
+	RETURN_OK
 .endproc
 
 ;*******************************************************************************
@@ -2626,19 +2691,19 @@ MAX_RESULT_BYTES = $02
 ;   - memory_mode: selected space
 ; OUT:
 ;   - mem_limit: exclusive address limit
-;   - .C:        set if image mode has no completed image
+;   - .C:        set if extended mode has no completed image
 .proc memory_ready
 	lda #$00
 	sta mem_limit
 	sta mem_limit+1
 	lda #$01
 	sta mem_limit+2
-	lda memory_mode
-	beq @ok
+	jsr is_extended_mode
+	bne @ok
 	lda image::mode
 	cmp #IMAGE_MODE_READY
 	beq :+
-	RETURN_ERR ERR_INVALID_COMMAND
+	RETURN_ERR ERR_NO_LINKED_IMAGE
 
 :	lda #<image::capacity
 	sta mem_limit
@@ -2949,7 +3014,7 @@ MAX_RESULT_BYTES = $02
 	CALL FINAL_BANK_EXPR, expr::float_format
 	bcs @ret
 .if ::LINESIZE = 22
-	jsr @rowptr
+	jsr memline_ptr
 	jsr mon::puts
 	bcc :+
 	ldx mon::outfile		; screen drawing leaves carry unspecified
@@ -2969,31 +3034,39 @@ MAX_RESULT_BYTES = $02
 	bne @copy
 .endif
 
-@done:	jsr @rowptr
+@done:	jsr memline_ptr
 	clc
 @ret:	rts
+.endproc
 
-;-------------------------------------------------------------------------------
-@rowptr:
+;*******************************************************************************
+; MEMLINE PTR
+; Returns the first visible character of a row with a 24-bit address
+; OUT:
+;   - .XY: rendered text; begins at the low word unless in extended mode
+.proc memline_ptr
 	ldxy #mem::spare
 	lda memory_mode
-	bne :+
-	ldxy #mem::spare+2	; VIRTUAL_MODE, don't show MSB of 24-bit addr
+	cmp #MON_MODE_EXTENDED
+	beq :+
+	ldxy #mem::spare+2	; don't show MSB of 24-bit address
 :	rts
 .endproc
 
 ;*******************************************************************************
-; IMAGE MEMLINE
-; Returns a line containing image bytes along with their text rendering.
+; RENDER MEMLINE
+; Returns a line containing bytes of the selected memory space along with their
+; text rendering.
 ; IN:
 ;   - .XY:               low word of the address to render
 ;   - addr_hi:           high byte of the address to render
 ;   - zp::debuggertmp+2: low word of the exclusive end
 ;   - stop_hi:           high byte of the exclusive end
+;   - row_bytes:         number of bytes to render
 ; OUT:
 ;   - .XY: rendered text in mem::spare
 ;   - .C:  set on memory error
-.proc image_memline
+.proc render_memline
 @src=ra
 @col=rc
 @stop=zp::debuggertmp+2
@@ -3003,12 +3076,18 @@ MAX_RESULT_BYTES = $02
 
 	; initialize line to empty (all spaces)
 	lda #' '
-	ldx #IMAGE_TEXT_END-1
+	ldx #MEMLINE_MAX-1
 :	sta mem::spare,x
 	dex
 	bpl :-
+
+	; terminate the line; each byte uses 4 chars (2 digits, space, text)
+	lda row_bytes
+	asl
+	asl
+	tax
 	lda #$00
-	sta mem::spare+IMAGE_TEXT_END
+	sta mem::spare+8,x
 
 @l0:	; draw the address of this line
 	lda access_hi
@@ -3047,8 +3126,14 @@ MAX_RESULT_BYTES = $02
 	bcc @cont
 :	lda #'.'		; use '.' for undisplayable chars
 
-@cont:	ldx @col
-	sta mem::spare+IMAGE_TEXT_START,x ; write the character representation
+@cont:	pha			; save the character
+	lda row_bytes		; text begins after 3 characters per byte
+	asl
+	adc row_bytes
+	adc @col
+	tax
+	pla
+	sta mem::spare+8,x	; write the character representation
 	pla			; get the byte we're rendering
 	jsr hextostr		; convert to hex characters
 	txa			; get LSB char
@@ -3063,10 +3148,10 @@ MAX_RESULT_BYTES = $02
 	sta mem::spare+8,x	; store to text buffer
 	ldx @col
 	inx
-	cpx #IMAGE_ROW_BYTES	; have we drawn all columns?
+	cpx row_bytes		; have we drawn all columns?
 	bcc @l1			; repeat until we have
 
-@done:	ldxy #mem::spare
+@done:	jsr memline_ptr
 	clc
 @ret:	rts
 .endproc
@@ -3106,20 +3191,23 @@ MAX_RESULT_BYTES = $02
 .endproc
 
 ;*******************************************************************************
+; bytes displayed per row for each MON_MODE_* (virtual, extended, drive)
 .if .defined(vic20) .and .defined(hard8x8)
-IMAGE_ROW_BYTES = $03
-row_widths: .byte $04, IMAGE_ROW_BYTES
+MAX_ROW_BYTES = $04
+row_widths: .byte $04, $03, MAX_ROW_BYTES
 .else
-IMAGE_ROW_BYTES = $04
-row_widths: .byte $08, IMAGE_ROW_BYTES
+MAX_ROW_BYTES = $08
+row_widths: .byte $08, $04, MAX_ROW_BYTES
 .endif
-IMAGE_TEXT_START = 8+IMAGE_ROW_BYTES*3
-IMAGE_TEXT_END = IMAGE_TEXT_START+IMAGE_ROW_BYTES
+MEMLINE_MAX = 8+MAX_ROW_BYTES*4
 
 ;*******************************************************************************
 ; COMMANDS
 commands:
-.byte "mode",0
+.byte "ex",0	   ; select extended (linked image) memory
+.byte "drive",0	   ; select disk drive memory
+.byte "virtual",0  ; select virtual memory
+.byte "q",0	   ; return to virtual memory
 .byte "clear",0    ; clear the terminal
 .byte "wa",0	   ; watch add
 .byte "wal",0	   ; watch add load
@@ -3158,7 +3246,8 @@ commands:
 .endif
 
 .linecont +
-.define command_vectors select_mode, clear, add_watch, add_watch_load, add_watch_store, \
+.define command_vectors enter_extended, enter_drive, enter_virtual, \
+	enter_virtual, clear, add_watch, add_watch_load, add_watch_store, \
 	remove_watch, list_watches, list_breakpoints, add_break_addr, \
 	add_break_line, remove_break, fill, dump, move, new, goto, compare, \
 	hunt, __dbgcmd_regs, disasm, assemble, showmem, trace, quit, step, \

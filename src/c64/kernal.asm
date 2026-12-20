@@ -144,7 +144,7 @@
 	KERNAL_JUMP $ffcc
 .endproc
 
-; serial command-channel calls are used only by FILEDIR code
+; serial command-channel calls are used only by code in the FILEDIR bank
 .segment "FILEDIR"
 
 ;*******************************************************************************

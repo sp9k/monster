@@ -29,3 +29,11 @@ WATCHVIEW_STOP = DEBUG_MESSAGE_LINE-1
 
 DEBUG_INFO_START_ROW = MEMVIEW_START
 DEBUG_INFO_STOP_ROW = 23
+
+; character(s) that identify DRIVE mode in the monitor prompt
+; floppy disk glyph (left and right halves)
+.define DRIVE_PROMPT 141,142
+
+; character(s) that identify EXTENDED mode in the monitor prompt
+; stylized "Ex" glyph (left and right halves)
+.define EXTENDED_PROMPT 143,144

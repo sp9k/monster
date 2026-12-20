@@ -29,3 +29,10 @@ WATCHVIEW_STOP = DEBUG_MESSAGE_LINE-1
 
 DEBUG_INFO_START_ROW = MEMVIEW_START
 DEBUG_INFO_STOP_ROW = SCREEN_HEIGHT-1
+
+; character(s) that identify DRIVE mode in the monitor prompt
+; character set is in ROM; use a letter
+.define DRIVE_PROMPT 'd'
+
+; character(s) that identify EXTENDED mode in the monitor prompt
+.define EXTENDED_PROMPT 'e'

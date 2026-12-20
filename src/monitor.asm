@@ -42,6 +42,9 @@
 .ifdef c64
 .include "c64/nmi.inc"
 .endif
+.ifdef vic20
+.include "vic20/prefs.inc"
+.endif
 
 .import is_whitespace	; from monitorcmd.asm
 
@@ -85,6 +88,13 @@ __monitor_rows_printed: .byte $00
 wintop: .byte 0		; first screen row of the monitor's contents
 winbot: .byte 0		; last screen row (the input line's row)
 winoff: .byte 0		; buffer row - winoff = screen row
+
+io_active: .byte 0	; !0 if screen is blanked for serial I/O (see begin_io)
+
+.ifdef vic20
+hlrow:  .byte 0			; row being converted by hl_bitmap/hl_color
+hlrows: .res SCREEN_HEIGHT	; !0 for each row reversed by hl_bitmap
+.endif
 
 ;*******************************************************************************
 ; OUTFILE
@@ -181,6 +191,9 @@ __monitor_window:
 	bne :+
 	jsr gui::maximize
 @redrawline:
+.ifdef vic20
+	CALL FINAL_BANK_MONITOR, hl_update	; redraw may have recolored rows
+.endif
 	lda zp::cury
 	jsr text::drawline	; redraw the input line being edited
 	jmp @handled
@@ -239,6 +252,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 @scr0=r2
 @scr1=r4
 @tmp=r6
+	jsr end_io		; make sure the screen is active
 	stxy @msg
 
 	; if output is redirected, write to file ONLY
@@ -418,8 +432,15 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	sta __monitor_rows_printed
 	sta __monitor_windowed
 	sta winreq
+	sta io_active
 	sta wintop
 	sta winoff
+.ifdef vic20
+	ldx #HEIGHT-1
+:	sta hlrows,x		; no rows are reversed (.A = 0)
+	dex
+	bpl :-
+.endif
 	lda #HEIGHT-1
 	sta winbot
 
@@ -492,6 +513,9 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	sta dbg::interface
 
 	jsr __monitor_install_nmi
+.ifdef vic20
+	jsr hl_update		; draw highlights for the current memory mode
+.endif
 
 	; treat whitespace as separator for expressions in the monitor
 	lda #$01
@@ -586,6 +610,10 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	jsr moncmd::run
 	php			; save error bit (.C)
 	pha
+	jsr end_io		; restore the screen if command blanked it
+.ifdef vic20
+	jsr hl_update		; the command may have changed modes or redrawn
+.endif
 
 	; close the output file (if not screen)
 	lda __monitor_outfile
@@ -632,6 +660,9 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 @leave:	; restore expression parsing so that whitespace is not considered
 	; a separator
 	pha
+.ifdef vic20
+	jsr hl_color		; give the highlights back to the raster IRQ
+.endif
 	lda #$00
 	CALL FINAL_BANK_EXPR, expr::end_on_ws
 	pla
@@ -801,6 +832,9 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	sta zp::curx
 
 	CALLMAIN dbg::update_pc_view
+.ifdef vic20
+	jsr hl_update		; the view may have scrolled or recolored rows
+.endif
 
 	; save the editor's cursor (it moved to the new PC's line) and
 	; restore the monitor's
@@ -901,21 +935,31 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 @buff=r0
 	stxy @buff
 	ldy #$00
-	lda moncmd::mode
-	cmp #MON_MODE_IMAGE
-	bne :+
-	lda #'i'
+	ldx moncmd::mode
+	lda @offsets,x
+	tax
+
+	; copy the prompt, including its terminating 0
+@copy:	lda @prompts,x
 	sta (@buff),y
+	beq @done
+	inx
 	iny
-:	lda #MONITOR_PROMPT
-	sta (@buff),y
-	iny
-	sty prompt_len
-	lda #$00
-	sta (@buff),y
+	bne @copy		; branch always
+
+@done:	sty prompt_len
 	tya
 	tax
 	rts
+
+;*******************************************************************************
+; offsets of the prompt for each MON_MODE_* (virtual, extended, drive)
+@offsets: .byte @virtual-@prompts, @extended-@prompts, @drive-@prompts
+
+@prompts:
+@virtual:  .byte MONITOR_PROMPT,0
+@extended: .byte EXTENDED_PROMPT,0
+@drive:	   .byte DRIVE_PROMPT,0
 .endproc
 
 ;*******************************************************************************
@@ -1089,6 +1133,100 @@ rowshi:
 .endproc
 
 ;*******************************************************************************
+; HL UPDATE
+; Draws the screen's row highlights in the style for the current memory mode.
+; In DRIVE mode, the screen is often blanked so using normal IRQ-based
+; highlights is not possible.
+.ifdef vic20
+.proc hl_update
+	lda moncmd::mode
+	cmp #MON_MODE_DRIVE
+	bne hl_color
+
+	; fall through to hl_bitmap
+.endproc
+
+;*******************************************************************************
+; HL BITMAP
+; Draws every highlighted row in reverse video and sets its raster color to the
+; normal one.  Its color index (mem::rowcolors_idx) is left alone, so
+; hl_color can restore the color.
+.proc hl_bitmap
+	ldx #HEIGHT-1
+@l0:	stx hlrow
+	lda mem::rowcolors_idx,x
+	cmp #COLOR_NORMAL
+	bne @hl
+
+	; not highlighted.  If we reversed it, it has been reset (and redrawn)
+	lda #$00
+	sta hlrows,x
+	beq @next			; branch always
+
+@hl:	lda hlrows,x
+	beq @rvs			; not reversed yet
+	lda mem::rowcolors,x
+	cmp prefs::normal_color
+	beq @next			; already reversed and still uncolored
+	; the row was recolored (and redrawn): reverse it again
+
+@rvs:	lda #$01
+	sta hlrows,x
+	lda prefs::normal_color
+	sta mem::rowcolors,x		; the pixels show the highlight now
+	txa
+	jsr rvs_row
+
+@next:	ldx hlrow
+	dex
+	bpl @l0
+	rts
+.endproc
+
+;*******************************************************************************
+; HL COLOR
+; Undoes hl_bitmap: rows it reversed are drawn normally again and get their
+; highlight color back from the raster IRQ.
+.proc hl_color
+	ldx #HEIGHT-1
+@l0:	stx hlrow
+	lda hlrows,x
+	beq @next
+	lda #$00
+	sta hlrows,x
+
+	lda mem::rowcolors_idx,x
+	cmp #COLOR_NORMAL
+	beq @next		; highlight was removed (and the row redrawn)
+	lda mem::rowcolors,x
+	cmp prefs::normal_color
+	bne @next		; recolored (and redrawn) since; already correct
+
+	txa
+	jsr rvs_row		; un-reverse the row
+	ldx hlrow
+	lda mem::rowcolors_idx,x
+	CALLMAIN draw::hline	; and restore its color
+
+@next:	ldx hlrow
+	dex
+	bpl @l0
+	rts
+.endproc
+
+;*******************************************************************************
+; RVS ROW
+; Reverses every column of the given screen row
+; IN:
+;   - .A: the row to reverse
+.proc rvs_row
+	ldy #$00
+	ldx #SCREEN_WIDTH
+	JUMPMAIN scr::rvsline_part_physical
+.endproc
+.endif
+
+;*******************************************************************************
 ; BLANK
 ; Blanks the screen for I/O or other operations that require interrupts to be
 ; off
@@ -1102,6 +1240,57 @@ rowshi:
 ; off
 .proc unblank
 	JUMPMAIN scr::unblank
+.endproc
+
+;*******************************************************************************
+; BEGIN IO
+; Blanks the screen for a command that is about to access the serial bus.
+; It is restored when the command prints a line or returns to the monitor.
+; OUT:
+;   - .XY: unchanged
+.export __monitor_begin_io
+.proc __monitor_begin_io
+	; already blanked if output is redirected or if this was already called
+	lda io_active
+	ora __monitor_outfile
+	bne @done
+
+	txa
+	pha
+	tya
+	pha
+	inc io_active
+	jsr blank
+	jsr __monitor_install_nmi	; keep RESTORE enabled while blanked
+	pla
+	tay
+	pla
+	tax
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; END IO
+; Restores the screen if it was blanked by begin_io
+; OUT:
+;   - .XY: unchanged
+.proc end_io
+	lda io_active
+	beq @done
+
+	txa
+	pha
+	tya
+	pha
+	lda #$00
+	sta io_active
+	jsr unblank
+	jsr __monitor_install_nmi
+	pla
+	tay
+	pla
+	tax
+@done:	rts
 .endproc
 
 ;*******************************************************************************

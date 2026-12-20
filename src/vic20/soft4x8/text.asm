@@ -307,6 +307,14 @@ charmap:
 .byte   $44,$44,$44,$77,$00,$00,$00,$00	  ; 138 bottom left corner
 .byte   $44,$44,$44,$cc,$00,$00,$00,$00	  ; 139 bottom right corner
 .byte   $00,$00,$00,$ff,$00,$00,$00,$00	  ; 140 horizontal line
+
+; 8x8 5.25" floppy disk (see DRIVE_PROMPT in layout.inc)
+.byte   $ff,$ff,$cc,$cc,$ff,$ee,$ee,$00	  ; 141 left half
+.byte   $ee,$cc,$66,$66,$ee,$ee,$ee,$00	  ; 142 right half
+
+; 8x8 stylized "Ex" (see EXTENDED_PROMPT in layout.inc)
+.byte   $00,$ee,$cc,$ee,$cc,$cc,$ee,$00	  ; 143 left half
+.byte   $00,$00,$00,$00,$aa,$44,$aa,$00	  ; 144 right half
 num_chars = (*-charmap)/8
 
 .segment "SETUP"

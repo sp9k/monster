@@ -59,6 +59,7 @@
 .include "undo.inc"
 .include "ctx.inc"
 .include "debuginfo.inc"
+.include "drivemem.inc"
 .include "edit.inc"
 .include "errors.inc"
 .include "errlog.inc"
@@ -109,6 +110,10 @@ cc            = zp::asmtmp+4	; "cc" bits of opcode under construction
 resulttype    = zp::asmtmp+5	; how to format line (ASM_COMMENT, etc.)
 opcode        = zp::asmtmp+6	; opcode (if there was one)
 operand       = zp::asmtmp+7	; operand (if there was one)
+
+; inputs to asm::disassemble_op
+.exportzp __asm_disasm_opcode  = opcode
+.exportzp __asm_disasm_operand = operand
 
 savereg       = zp::text
 
@@ -238,6 +243,16 @@ __asm_mode: .byte 0
 ; assembler control flags (ASM_CTRL_* in asmflags.inc)
 .export __asm_control_flags
 __asm_control_flags: .byte 0
+
+.DATA
+;*******************************************************************************
+; TO DRIVE
+; If !0, assembled bytes are stored to the disk drive's memory instead of
+; virtual memory
+.export __asm_to_drive
+__asm_to_drive: .byte 0
+
+.segment "SHAREBSS"
 
 ;*******************************************************************************
 ; ASMBUFFER
@@ -3688,6 +3703,8 @@ directive_align: JUMP FINAL_BANK_CTX, align_impl
 ;  - .X:   the address modes for the instruction
 ;  - .C:   clear if instruction was successfully disassembled
 ;  - (r0): the (0-terminated) disassembled instruction string (if A IN=0)
+.export __asm_disassemble_op
+__asm_disassemble_op:
 .proc disasm
 @dst=r0
 @cc=r2
@@ -4644,6 +4661,9 @@ ifdefmasks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 	adc #$00
 	tay			; effective address MSB
 
+	lda __asm_to_drive
+	bne @drive
+
 	jsr vmem::writable
 	bcc :+
 	lda #ERR_PC_TARGET_UNWRITABLE
@@ -4657,6 +4677,11 @@ ifdefmasks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 :				; <- write_reloc
 @ok:	clc
 :	rts			; <- writeb_with_reloc
+
+@drive:	lda zp::bankval
+	CALL FINAL_BANK_DRIVEMEM, drivemem::store
+	bcc @done
+	rts
 .endproc
 
 ;*******************************************************************************

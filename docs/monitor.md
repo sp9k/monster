@@ -29,42 +29,69 @@ Press {c64-key}`F7` to re-enter it.  Press {c64-keys}`C= + Q` while the monitor 
 
 ### Modes
 
-The monitor can operate in two modes: VIRTUAL (the default) and IMAGE.
+The monitor can operate in three modes: VIRTUAL (the default), EXTENDED, and DRIVE.
+Type `ex` to enter extended mode or `drive` to enter drive mode. Type `virtual` or `q`
+to return to virtual mode.
+
+#### Virtual Mode (Default)
 
 In VIRTUAL mode, the monitor interacts with the simulated "virtual" state
 of the machine.  This is the same state that is affected during normal debugging.
 
-IMAGE mode exists to allow patching the actual physical RAM where the user program's
+#### Extended Mode
+
+EXTENDED mode exists to allow patching the actual physical RAM where the user program's
 back-up is stored. Use cases for this are quite particular.  If you need to
 store information to the image that cannot be known until AFTER linking (like a
 checksum) you can use this to do so.
 
-Image offsets are 24-bit and begin at `$000000`. The prompt is `I$` in image mode
-and `$` in virtual mode.
+Extended mode addresses the linked image with 24-bit offsets, beginning at `$000000`.
 
-In image mode, `m`, `mf`, `p`, `f`, `move`, `c`, `h`, `dump`, and `s` commands all operate on the
+In extended mode, `m`, `mf`, `p`, `f`, `move`, `c`, `h`, `dump`, and `s` commands all operate on the
 image. Writes beyond the image's length extend it, and writing below the active image's start address
 lower the image's base to include the new bottom.
 
 
 ```
-$mode image
-IMAGE
-I$m $010000 $010008
-I$p $010002 $ea
-I$f $010004 $010008 $00
-I$s $000000 $020000 patched.bin
-I$mode virtual
-VIRTUAL
+$ex
+Em $010000 $010008
+Ep $010002 $ea
+Ef $010004 $010008 $00
+Es $000000 $020000 patched.bin
+Eq
+$
 ```
 
-`mode image` requires a completed linked image; a failed or unfinished rebuild
+`ex` requires a completed linked image; a failed or unfinished rebuild
 makes image memory commands unavailable. Switching modes resets image display
 continuation to zero.
 
-Debug commands (`a`, `d`, and `new`) are only available in virtual mode.
+The `a` and `d` commands are not available in extended mode, and `new` is only available in virtual mode.
 Registers, execution controls, breakpoints, and watches also always refer to the simulated CPU
 regardless of mode.
+
+#### Drive Mode
+
+DRIVE mode redirects commands to/from the drive instead of the simulated memory.
+When activated, a floppy disk indicator is shown for the prompt.
+The 1541, 1570/1571, and 1581 drives are supported by this mode.
+The target drive accessed in this mode is the one currnetly selected.
+
+```
+$drive
+Dm $0300 $0308
+Da $0600 "drivecode.s"
+Dd $0600 $0606
+Dvirtual
+$
+```
+
+Note that commands that read/write a large amount of data may take some time as each
+byte is handled via a separate DOS command. Press {c64-key}`RESTORE` if you wish/need
+to abort a long running operation.
+
+Be careful in this mode as you may disrupt memory in the drive that could end up corrupting
+the disk.
 
 ### File redirection
 The output from a given monitor command can be redirected to file instead of the screen by using the
@@ -93,41 +120,44 @@ The `a`, `f`, `move`, `p`, and `new` commands change simulated memory
 immediately. They may clobber active program state you are debugging.
 ```
 
-| COMMAND | NAME                        | DESCRIPTION                                          |
-|---------|-----------------------------|------------------------------------------------------|
-| `?`     | `EVAL`                      | evaluates the following expression and prints result |
-| `a`     | `ASSEMBLE`                  | assembles an instruction into memory                 |
-| `b`     | `LIST BREAKPOINTS`          | lists the active breakpoints                         |
-| `ba`    | `ADD BREAKPOINT AT ADDRESS` | adds a breakpoint at an address                      |
-| `bl`    | `ADD BREAKPOINT AT LINE`    | adds a breakpoint at a source line                   |
-| `br`    | `REMOVE BREAKPOINT`         | removes a breakpoint by ID                           |
-| `bt`    | `BACKTRACE`                 | displays a rendered view of the call stack           |
-| `c`     | `COMPARE`                   | compares two blocks of memory                        |
-| `clear` | `CLEAR`                     | clears the monitor display                           |
-| `d`     | `DISASSEMBLE`               | disassembles a range of memory                       |
-| `dump`  | `DUMP MEMORY`               | renders memory as assembleable `.db` directives      |
-| `f`     | `FILL MEMORY`               | fills a memory range with one or more values         |
-| `files` | `SHOW FILES`                | lists files in the current debug information         |
-| `g`     | `GO`                        | continues execution, optionally at a new address     |
-| `h`     | `HUNT`                      | searches memory for a sequence of values             |
-| `m`     | `SHOW MEMORY`               | displays the contents of memory                      |
-| `mf`    | `SHOW FLOATS`               | displays memory as five-byte CBM floats              |
-| `mode`  | `ADDRESS SPACE`             | selects virtual or image memory; real is reserved   |
-| `move`  | `MOVE MEMORY`               | copies a range of memory to a new address            |
-| `new`   | `INITIALIZE BASIC`          | re-runs the BASIC warm-start process                 |
-| `n`     | `STEP OVER`                 | runs the next instruction, stepping over subroutines |
-| `p`     | `POKE MEMORY`               | writes a byte to memory                              |
-| `r`     | `REGISTERS`                 | displays the simulated 6502 registers                |
-| `s`     | `SAVE MEMORY`               | saves a memory range to a file                       |
-| `t`     | `TRACE`                     | continues execution with tracing enabled             |
-| `w`     | `LIST WATCHES`              | lists the active watches                             |
-| `wa`    | `ADD WATCH`                 | adds a load-and-store watch                          |
-| `wal`   | `ADD LOAD WATCH`            | adds a load watch                                    |
-| `was`   | `ADD STORE WATCH`           | adds a store watch                                   |
-| `wr`    | `REMOVE WATCH`              | removes a watch by ID                                |
-| `x`     | `QUIT`                      | exits the monitor                                    |
-| `z`     | `STEP`                      | runs one instruction                                 |
-| `zo`    | `STEP OUT`                  | runs until the current subroutine returns            |
+| COMMAND   | NAME                        | DESCRIPTION                                          |
+|-----------|-----------------------------|------------------------------------------------------|
+| `?`       | `EVAL`                      | evaluates the following expression and prints result |
+| `a`       | `ASSEMBLE`                  | assembles an instruction into memory                 |
+| `b`       | `LIST BREAKPOINTS`          | lists the active breakpoints                         |
+| `ba`      | `ADD BREAKPOINT AT ADDRESS` | adds a breakpoint at an address                      |
+| `bl`      | `ADD BREAKPOINT AT LINE`    | adds a breakpoint at a source line                   |
+| `br`      | `REMOVE BREAKPOINT`         | removes a breakpoint by ID                           |
+| `bt`      | `BACKTRACE`                 | displays a rendered view of the call stack           |
+| `c`       | `COMPARE`                   | compares two blocks of memory                        |
+| `clear`   | `CLEAR`                     | clears the monitor display                           |
+| `d`       | `DISASSEMBLE`               | disassembles a range of memory                       |
+| `drive`   | `DRIVE MODE`                | selects the disk drive's memory                      |
+| `dump`    | `DUMP MEMORY`               | renders memory as assembleable `.db` directives      |
+| `ex`      | `EXTENDED MODE`             | selects the linked image's memory                    |
+| `f`       | `FILL MEMORY`               | fills a memory range with one or more values         |
+| `files`   | `SHOW FILES`                | lists files in the current debug information         |
+| `g`       | `GO`                        | continues execution, optionally at a new address     |
+| `h`       | `HUNT`                      | searches memory for a sequence of values             |
+| `m`       | `SHOW MEMORY`               | displays the contents of memory                      |
+| `mf`      | `SHOW FLOATS`               | displays memory as five-byte CBM floats              |
+| `move`    | `MOVE MEMORY`               | copies a range of memory to a new address            |
+| `new`     | `INITIALIZE BASIC`          | re-runs the BASIC warm-start process                 |
+| `n`       | `STEP OVER`                 | runs the next instruction, stepping over subroutines |
+| `p`       | `POKE MEMORY`               | writes a byte to memory                              |
+| `q`       | `LEAVE MODE`                | returns to virtual mode                              |
+| `r`       | `REGISTERS`                 | displays the simulated 6502 registers                |
+| `s`       | `SAVE MEMORY`               | saves a memory range to a file                       |
+| `t`       | `TRACE`                     | continues execution with tracing enabled             |
+| `virtual` | `VIRTUAL MODE`              | selects the simulated machine's memory               |
+| `w`       | `LIST WATCHES`              | lists the active watches                             |
+| `wa`      | `ADD WATCH`                 | adds a load-and-store watch                          |
+| `wal`     | `ADD LOAD WATCH`            | adds a load watch                                    |
+| `was`     | `ADD STORE WATCH`           | adds a store watch                                   |
+| `wr`      | `REMOVE WATCH`              | removes a watch by ID                                |
+| `x`       | `QUIT`                      | exits the monitor                                    |
+| `z`       | `STEP`                      | runs one instruction                                 |
+| `zo`      | `STEP OUT`                  | runs until the current subroutine returns            |
 
 Arguments shown in square brackets are optional. Most address and value
 arguments may be expressions, such as `label+10`.

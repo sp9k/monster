@@ -1,3 +1,4 @@
+.import __monitor_begin_io
 .import __monitor_clear
 .import __monitor_getch
 .import __monitor_init
@@ -18,6 +19,7 @@
 .import __monitor_winheight
 
 .scope mon
+	begin_io       = __monitor_begin_io
 	clear          = __monitor_clear
 	getch          = __monitor_getch
 	init	       = __monitor_init
