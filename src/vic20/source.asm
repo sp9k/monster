@@ -754,19 +754,6 @@ seglen: .word 0
 .endproc
 
 ;*******************************************************************************
-; GET IN
-; Reads the line at the cursor into the given address
-; IN:
-;  - .XY: destination to copy to
-; OUT:
-;  - (.XY): a line of text from the cursor position (0-terminated)
-.export __src_getin
-.proc __src_getin
-	lda #LINESIZE
-	; fall through to the bank-spanning reader
-.endproc
-
-;*******************************************************************************
 ; READSPAN
 ; Reads the given number of bytes to the given destination.
 ; IN:

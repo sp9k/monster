@@ -12,6 +12,7 @@
 .include "../util.inc"
 .include "../zeropage.inc"
 
+.import __idle_quiet
 .macpack longbranch
 
 ;*******************************************************************************
@@ -122,7 +123,7 @@ savebank2: .byte 0
 	sbc $9124
 	cmp #$0a
 	bcc @s0
-	rts
+	jmp @keyboard		; late frame: still service input
 
 @s0:	sta @s1+1
 @s1:	bcc @s1
@@ -221,8 +222,13 @@ savebank2: .byte 0
 :	stx $10e7
 .endif
 
-	; save $f5-$f6
-        lda $f5
+@keyboard:
+	lda __idle_quiet
+	beq :+
+	dec __idle_quiet
+:
+	; save the scanner's zero-page pointer
+	lda $f5
 	pha
         lda $f6
 	pha

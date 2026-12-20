@@ -1,5 +1,5 @@
 .include "ram.inc"
-.import __label_poll
+.include "idle.inc"
 .include "errors.inc"
 .include "edit.inc"
 .include "runtime.inc"
@@ -67,6 +67,10 @@ __key_restore_pending: .byte 0
 	stx $028b
 :
 .else
+	; disable IRQ to prevent appending while the FIFO is shifted
+	php
+	sei
+
 	ldy $0277
 	ldx #$00
 :	lda $0277+1,x
@@ -75,6 +79,7 @@ __key_restore_pending: .byte 0
 	cpx $c6
 	bne :-
 	dec $c6		; dec keyboard buffer index
+	plp
 	tya		; get key
 .endif
 
@@ -142,13 +147,13 @@ __key_restore_pending: .byte 0
 
 ;*******************************************************************************
 ; GET UI
-; Reads UI input when the symbol update queue has room
+; Reads UI input and advances symbol updates on empty keyboard polls
 ; OUT:
 ;   - .A: UI key, or zero if no key was read
 ;   - .Z: set if no key was read
 .export __key_getui
 .proc __key_getui
-	JUMP FINAL_BANK_SYMBOLS, __label_poll
+	JUMP FINAL_BANK_SYMBOLS, idle::ui_poll
 .endproc
 
 ;*******************************************************************************

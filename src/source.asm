@@ -30,7 +30,6 @@
 .include "ram.inc"
 
 .import __src_atcursor
-.import __src_getin
 .import __src_readspan
 .import __src_insert
 .import __src_init_buff
@@ -148,9 +147,10 @@ __src_file_cache_tag: .byte $00
 .segment "BSS_NOINIT"
 .endif
 .export __discover_valid, __discover_next_line, __discover_pending
-.export __discover_partial
+.export __discover_partial, __discover_recheck
 .export __discover_context
 __discover_context = flags
+__discover_recheck: .byte 0	; edits can resolve another line's duplicate
 __discover_partial: .byte $00
 __discover_pending: .byte $00
 __discover_valid: .byte $00
@@ -168,6 +168,7 @@ __discover_next_line: .word $0000
 	sta sp
 	sta __discover_valid
 	sta __discover_pending
+	sta __discover_recheck
 	ldx #$03		; clear current line and total line count
 :	sta line,x
 	dex
@@ -198,6 +199,7 @@ __discover_next_line: .word $0000
 .export __src_save
 .proc __src_save
 	jsr undo::commit
+::save_buffer_position:
 	; save the cursor position in the current buffer
 	ldx activesrc
 
@@ -248,8 +250,21 @@ __discover_next_line: .word $0000
 .export __src_force_set
 .proc __src_force_set
 	pha
+	jsr undo::commit
+	pla
 
-	jsr __src_save	; save current buffer before switching
+	; fall through to __src_scan_buffer
+.endproc
+
+;*******************************************************************************
+; SCAN BUFFER
+; Selects an open buffer temporarily during source discovery.
+; IN:
+;   - .A: buffer number
+.export __src_scan_buffer
+.proc __src_scan_buffer
+	pha
+	jsr save_buffer_position	; save current buffer before switching
 
 	; set the pointers to those of the source we're switching to
 	pla
@@ -1963,21 +1978,13 @@ __discover_next_line: .word $0000
 
 ;*******************************************************************************
 ; GET
-; Returns the text at the current cursor position in mem::linebuffer
+; Reads up to MAX_LINE_LEN characters of the line at the cursor without moving
+; the source cursor
 ; OUT:
-;  - mem::linebuffer: a line of text from the cursor position
-;  - .C: set if the end of the buffer was reached as we were reading
+;   - mem::linebuffer: text from the cursor position (0-terminated)
+;   - .Y:              number of bytes read, excluding the terminator
 .export __src_get
 .proc __src_get
-	ldxy #mem::linebuffer
-	jmp __src_getin
-.endproc
-
-;*******************************************************************************
-; GET WIDE
-; Reads up to MAX_LINE_LEN characters without moving the source cursor.
-.export __src_getwide
-.proc __src_getwide
 	ldxy #mem::linebuffer
 	lda #MAX_LINE_LEN
 	jmp __src_readspan
@@ -2064,6 +2071,8 @@ __discover_next_line: .word $0000
 .proc __src_mark_dirty
 	pha
 	jsr discover::edited
+	lda errlog::numerrs
+	sta __discover_recheck
 
 	; mark the line for checking and clear the pending navigation
 	lda #FLAG_DIRTY

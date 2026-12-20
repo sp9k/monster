@@ -16,7 +16,9 @@
 .include "edit.inc"
 .include "errors.inc"
 .include "errlog.inc"
+.include "expr.inc"
 .include "file.inc"
+.include "key.inc"
 .include "labels.inc"
 .include "limits.inc"
 .include "macro.inc"
@@ -69,6 +71,7 @@ LEX_SIZE = TOP_SIZE+$20		; nested scope lengths and kinds
 .assert lex_end+4 <= sympage::name_buffer, lderror, "lexical scratch overflow"
 
 SET_ACTION   = $11		; .set uses the .eq action in the low nibble
+CHECK_LINE   = $fb		; validate a completed line in its rebuilt scope
 HOLD_LINE    = $fc		; track scopes but skip labels on this line
 PLAN_LINE    = $fd
 PROBE_LINE   = $fe		; look for a definition before reading its context
@@ -80,13 +83,12 @@ source_file = lex_end
 number      = source_file+1
 column      = number+2
 
-; private bits in the source buffer flags; bit zero is the editor dirty flag
-HAS_SCOPE = $02
-HAS_LOCALS = $04
-HAS_FILTER = $08
-RESEED = $20
-SCANNING = $40
-RESCAN = $80
+; per source buffer (bit 0 is used by the "source" code as the dirty flag)
+;RESERVED    = $01
+HAS_SCOPE    = $02
+HAS_LOCALS   = $04
+HAS_FILTER   = $08
+RESEED       = $20
 
 .segment "MACRO_VARS"
 ; track candidate lines modulo 128 for the most recently indexed buffer
@@ -97,6 +99,7 @@ scan_offset:    .res 3
 partial = __discover_partial
 repair_cursor:  .word $0000	; next old symbol, $ffff when reading source
 load_conflict:  .byte $00	; $80 to move definitions after loading the file
+idle_buffer:    .byte 0		; displayed buffer during an idle scan
 repair_file:    .byte $00	; file ID of the current scan
 plan_size:      .byte $00
 plan_column:    .byte $00
@@ -110,9 +113,13 @@ saved_partial:  .res MAX_LINE_LEN+1
 saved_text:     .res MAX_LINE_LEN+1
 saved_plan:     .res $100
 
-.import __label_first_file_symbol, __label_clear_location
+.import __label_first_file_symbol, __label_clear_location, __label_long_edit
+.import __errlog_defer_definition, __errlog_pending_definition
+.import __errlog_checked_duplicate, __errlog_report_checks
 .import __discover_context, bank_next
-.import __discover_partial
+.import __discover_partial, __discover_recheck, __errlog_recheck_duplicates
+.import __idle_scanning, __idle_quiet
+.import __src_scan_buffer
 .import __src_base, __src_bank, __src_data, __src_seg_len, find_prev
 .import __discover_valid, __discover_next_line, __discover_pending
 
@@ -147,6 +154,10 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	; register the source file and discard its previous discovered locations
 	lda #$ff
 	sta seen_bytes		; streaming load uses ordinary discovery
+	ldx src::activebuff
+	lda __discover_context,x
+	and #($ff-CHECK_LINES)
+	sta __discover_context,x
 	CALL FINAL_BANK_MACROS, reset_filter
 	lda #$00
 	sta __discover_valid
@@ -401,7 +412,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	; give the active buffer the scope and anchor line filters
 	ldx src::activebuff
 	lda __discover_context,x
-	and #FLAG_DIRTY
+	and #(FLAG_DIRTY|CHECK_LINES)
 	ora #HAS_FILTER
 	sta __discover_context,x
 
@@ -447,7 +458,13 @@ masks:	.byte $01,$02,$04,$08,$10,$20,$40,$80
 .proc check_edit
 	tay
 	lda __discover_context,x
-	bmi @queue		; restart an interrupted rescan
+	bpl :+
+
+	; edited invalidates the cursor if the change touches scanned text
+	and #($ff-RESEED)
+	sta __discover_context,x
+	rts
+:
 	cpy #$0d
 	beq @newline
 	cpy #$0a
@@ -479,6 +496,7 @@ masks:	.byte $01,$02,$04,$08,$10,$20,$40,$80
 ;*******************************************************************************
 ; QUEUE RESCAN
 ; Marks the active buffer to be scanned again
+.export __discover_queue_rescan = queue_rescan
 .proc queue_rescan
 	ldx src::activebuff
 	lda __discover_context,x
@@ -725,6 +743,8 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 
 	; read the first token of the next statement
 @statement:
+	jsr input_waiting
+	jne @interrupted
 	jsr token
 	lda length
 	jeq @separator
@@ -743,7 +763,7 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 	ldy column
 	jsr whitespace		; a label can precede a scope directive
 	cmp #'.'
-	bne @separator
+	jne @separator
 	sty column		; is_macro expects the original token end
 
 	; skip opcodes and reject tokens that cannot begin a label
@@ -776,6 +796,8 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 	beq @possible
 	CALL FINAL_BANK_SYMBOLS, is_macro
 	bcc @separator
+	jsr input_waiting
+	jne @interrupted
 	jsr whitespace
 	cmp #'('
 	beq @separator
@@ -829,15 +851,23 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 
 @possible:
 	inc source_file		; signal that this line needs its enclosing context
+	bne @done		; PROBE_LINE advances to CONTEXT_ONLY
 
 	; restore the caller's parsing pointer
-@done:	pla
+@interrupted:
+	sec
+	bcs @restore
+@done:	clc
+@restore:
+	pla
 	sta zp::line+1
 	pla
 	sta zp::line
+	bcs @return
 @advance:
 	incw number
 	clc
+@return:
 	rts
 
 ;-------------------------------------------------------------------------------
@@ -979,6 +1009,19 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 	jmp @done
 .endproc
 
+;*******************************************************************************
+; INPUT WAITING
+; Tests for a buffered key or RESTORE during an idle source scan.
+; OUT:
+;   - .Z: clear if the worker should retry this line after handling input
+.proc input_waiting
+	lda __idle_scanning
+	beq @done
+	lda $c6
+	ora key::restore_pending
+@done:	rts
+.endproc
+
 ;-------------------------------------------------------------------------------
 directives:
 	.byte "eq",$01,"set",SET_ACTION,"scope",$02,"proc",$03
@@ -1115,8 +1158,15 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	inx
 	iny
 	bne @copy
-@check:	ldxy #sympage::name_buffer
+
+@check:	lda expr::syntax_only
+	pha
+	lda #$01
+	sta expr::syntax_only
+	ldxy #sympage::name_buffer
 	CALL FINAL_BANK_MACROS, mac::isvalid
+	pla			; discovery needs only the operand syntax
+	sta expr::syntax_only
 	bcs @done
 	cpx #$01		; a bare unknown name may still be a label
 	beq @call
@@ -1227,7 +1277,7 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - src::line:       completed physical line
 ; OUT:
 ;   - source cursor: preserved
-;   - .A: duplicate definition error, or zero
+;   - .A: zero (duplicate diagnostics are deferred)
 .export __discover_finish_line
 .proc __discover_finish_line
 	lda #MAX_LINE_LEN+1
@@ -1241,10 +1291,23 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 ;   - .A: maximum characters to check
 ;   - src::line: physical source line
 ; OUT:
-;   - .A: duplicate definition error, or zero
+;   - .A: zero (duplicate diagnostics are deferred)
 ;   - source cursor: preserved
 .export __discover_finish_prefix
 .proc __discover_finish_prefix
+	JUMP FINAL_BANK_DEBUG, finish_prefix
+.endproc
+
+BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
+
+;*******************************************************************************
+; FINISH PREFIX
+; Checks a line immediately when its definitions are current.
+; IN:
+;   - .A: maximum characters to check
+; OUT:
+;   - .A: zero while a duplicate check is pending
+.proc finish_prefix
 	sta ref_column
 	lda #$00
 	sta line_error
@@ -1254,14 +1317,13 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	; read the line up to the requested column and check for a saved match
 	CALLMAIN src::home
 	lda ref_column
-	jsr read_prefix
+	CALL FINAL_BANK_SYMBOLS, read_prefix
 	stx ref_column
 	ldxy src::line
 	stxy ref_line
 	CALL FINAL_BANK_MACROS, matching_plan
 	bcs @probe
-	cmp #$00
-	beq @restore
+	jeq @restore		; nothing to publish
 	bne @check
 	; return immediately for instructions and comments even on a cold scan
 @probe:	lda #$00
@@ -1270,44 +1332,60 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	lda #PROBE_LINE
 	sta source_file
 	ldx ref_column
-	CALL FINAL_BANK_DEBUG, parse_line
+	jsr parse_line
 	lda source_file
 	cmp #PROBE_LINE
 	beq @restore
 	lda #$00
-@check:	pha			; saved names still match the line
-	CALL FINAL_BANK_MACROS, refresh_for_check
+
+@check:	ldx __idle_quiet
+	bne @defer
+	ldx __discover_recheck
+	bne @defer
+	pha
+	CALL FINAL_BANK_MACROS, next_scan
 	pla
-	bcs @prepare		; a rescan invalidates any saved plan
-	cmp #$00
+	bcc @defer
 	bne @owner
 
-	; scan the preceding lines before collecting names from this one
-@prepare:
-	CALL FINAL_BANK_MACROS, catch_up
-	bcs @restore
-	lda ref_column
-	jsr read_prefix
-	CALL FINAL_BANK_MACROS, prepare_plan
+	jsr quick_context
+	bcs @defer
 
-	; record the saved names with this buffer's file ID and line number
-@owner:	lda src::activebuff
-	CALL FINAL_BANK_DEBUG, dbgi::discovery_fileid
+	lda ref_column
+	CALL FINAL_BANK_SYMBOLS, read_prefix
+	CALL FINAL_BANK_MACROS, prepare_plan
+	ldx src::activebuff
+	lda __discover_context,x
+	bmi @defer
+
+	; avoid settling a long queue during publication
+@owner:	CALL FINAL_BANK_SYMBOLS, __label_long_edit
+	bcs @defer
+	lda src::activebuff
+	jsr dbgi::discovery_fileid
 	bcs @restore
 	sta source_file
 	sta zp::label_fileid
+
 	ldxy ref_line
 	stxy number
 	stxy zp::label_lineno
 	lda #$00
 	sta seen_bytes
 	CALL FINAL_BANK_MACROS, publish_plan
+
+	lda line_error
+	beq @restore
+
+@defer:	CALL FINAL_BANK_ERRLOG, __errlog_defer_definition
+	lda #$00
+	sta line_error
+
 @restore:
 	CALLMAIN src::popgoto
 @done:	lda line_error
 	rts
 .endproc
-
 
 
 BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
@@ -1323,7 +1401,7 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 ;   - .X:              physical length capped at MAX_LINE_LEN+1
 ;   - .C:              set if the line was not found
 .proc read_context
-	jsr catch_up
+	CALL FINAL_BANK_DEBUG, catch_up
 	bcs @done
 	; extracting a reference may have consumed its terminating newline
 	ldxy src::line
@@ -1643,7 +1721,6 @@ worker_ptr = r8
 	beq :+
 	ldx owner
 	lda __discover_context,x
-	bpl :+
 	and #($ff-SCANNING)
 	sta __discover_context,x
 
@@ -1831,8 +1908,10 @@ worker_ptr = r8
 	ldx partial
 	beq @eof
 	worker_load saved_partial, mem::linebuffer, MAX_LINE_LEN+1
-	jmp @parse		; final unterminated line
-@eof:	sec
+	ldy #$00		; final unterminated line consumes no new bytes
+	ldx partial
+	jmp @line
+@eof:	;sec
 	rts
 
 	; pick up any text saved at the end of the previous chunk
@@ -1859,19 +1938,48 @@ worker_ptr = r8
 	worker_store mem::linebuffer, saved_partial, MAX_LINE_LEN+1
 	clc
 	rts
-@line:	jsr @advance
+
+@line:	tya
+	pha			; save byte offset
+	lda partial
+	pha			; save previous "partial" flag
 	stx partial
 
 	; parse the complete line with its saved scope
 @parse:	jsr restore_context
 	ldxy __discover_next_line
 	stxy number
-	lda #$80		; a background scan keeps other files' definitions
-	sta seen_bytes
+	lda source_file
+	cmp #CHECK_LINE
+	bne @background
+	lda repair_file
+	sta source_file
+	lda #$00
+	sta line_error
+	beq @mode
+
+@background:
+	lda #$80		; ordinary discovery keeps the first definition
+@mode:	sta seen_bytes
 	ldx partial
 	CALL FINAL_BANK_DEBUG, parse_line
+	bcc @commit
+	pla			; restore "partial" flag
+	sta partial
+	pla			; clean stack
+	RETURN_OK
+
+@commit:
+	pla			; clean stack (old partial flag)
+	pla			; restore byte offset
+	jsr @add
 	jsr save_context
-	lda #$00
+	bit seen_bytes
+	bmi :+
+
+	lda line_error
+	CALL FINAL_BANK_ERRLOG, __errlog_checked_duplicate
+:	lda #$00
 	sta partial
 	lda #$ff
 	sta plan_column
@@ -1881,7 +1989,7 @@ worker_ptr = r8
 
 @advance:
 	tya
-	clc
+@add:	clc
 	adc scan_offset
 	sta scan_offset
 	bcc :+
@@ -1890,6 +1998,8 @@ worker_ptr = r8
 	inc scan_offset+2
 :	rts
 .endproc
+
+BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG
 
 ;*******************************************************************************
 ; CATCH UP
@@ -1901,43 +2011,67 @@ worker_ptr = r8
 .proc catch_up
 	ldx src::activebuff
 	lda __discover_context,x
-	bpl :+
 	and #($ff-SCANNING)
 	sta __discover_context,x
-:	jsr seek_context
-	ldxy __discover_next_line
-	cmpw ref_line
-	beq @ready
-
-	; allow one scan step to finish without flashing the status row
-	jsr @step
-	bcs @return
-	ldxy __discover_next_line
-	cmpw ref_line
-	beq @ready
-
-	CALL FINAL_BANK_DEBUG, working::show
+	jsr quick_context
+	bcc @return
+	jsr working::show
 @next:	jsr @step
 	bcs @missing
 	ldxy __discover_next_line
 	cmpw ref_line
 	bne @next
-	CALL FINAL_BANK_DEBUG, working::hide
-@ready:	jsr restore_context
+	jsr working::hide
+	jmp restore_line_context
+@return:	rts
+@missing:
+	jsr working::hide
+	sec
+	rts
+@step:	lda #CONTEXT_ONLY
+	JUMP FINAL_BANK_MACROS, step_context
+.endproc
+
+;*******************************************************************************
+; QUICK CONTEXT
+; Tries to reach the requested line in at most one scan step.
+; IN:
+;   - ref_line: requested line in the active buffer
+; OUT:
+;   - .C: clear if the starting scope is ready
+.proc quick_context
+	CALL FINAL_BANK_MACROS, seek_context
+	ldxy __discover_next_line
+	cmpw ref_line
+	beq restore_line_context
+	lda #CONTEXT_ONLY
+	CALL FINAL_BANK_MACROS, step_context
+	bcs @done
+	ldxy __discover_next_line
+	cmpw ref_line
+	beq restore_line_context
+	sec
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; RESTORE LINE CONTEXT
+; Restores the scope for the requested source line.
+; IN:
+;   - ref_line: line at the saved checkpoint
+; OUT:
+;   - .C: clear
+.proc restore_line_context
+	CALL FINAL_BANK_MACROS, restore_context
 	lda #CONTEXT_ONLY
 	sta source_file
 	ldxy ref_line
 	stxy number
 	clc
-@return:
 	rts
-@missing:
-	CALL FINAL_BANK_DEBUG, working::hide
-	sec
-	rts
-@step:	lda #CONTEXT_ONLY
-	jmp step_context
 .endproc
+
+BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 
 ;*******************************************************************************
 ; MATCHING PLAN
@@ -1948,6 +2082,7 @@ worker_ptr = r8
 ;   - mem::linebuffer: physical prefix
 ; OUT:
 ;   - .A: stored plan size on a match
+;   - .Z: set if the plan is empty on a match
 ;   - .C: clear if the prepared names match
 .proc matching_plan
 	lda __discover_valid
@@ -2153,29 +2288,32 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	bne @step
 @start:	txa
 	CALL FINAL_BANK_DEBUG, dbgi::discovery_fileid
-	bcs @done
+	jcs @done
 	sta repair_file
 
 	; start with old locations unless the symbol table was cleared
+	ldxy #$ffff
+	stxy repair_cursor
 	ldx src::activebuff
 	lda __discover_context,x
-	and #RESEED
+	and #(RESEED|RESCAN)
 	pha
-	beq @old
-	ldxy #$ffff
-	bne @cursor
-@old:	lda repair_file
+	beq @restart
+	cmp #RESCAN
+	bne @filter
+	lda repair_file
 	CALL FINAL_BANK_SYMBOLS, __label_first_file_symbol
-@cursor:
 	stxy repair_cursor
+@filter:
 	jsr reset_filter
+@restart:
 	lda #$00
 	sta __discover_valid
 	jsr seek_context
 	ldx src::activebuff
 	pla
 	ora __discover_context,x
-	ora #(SCANNING|RESCAN)
+	ora #SCANNING
 	sta __discover_context,x
 
 	; clear one old location before scanning the source
@@ -2197,14 +2335,76 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	lda #HOLD_LINE
 	bne @scan
 @publish:
+	CALL FINAL_BANK_ERRLOG, __errlog_pending_definition
+	ldx src::activebuff
+	lda __discover_context,x
+	bpl @check
+	lda #HOLD_LINE		; keep established definitions during repair
+	bcs @scan
 	lda repair_file
+	bcc @scan		; branch always
+@check:	lda #CONTEXT_ONLY
+	bcc @scan
+	lda #CHECK_LINE
 @scan:	jsr step_context
 	bcc @return
 @done:	ldx src::activebuff
 	lda __discover_context,x
+	bmi @repaired
+	and #($ff-CHECK_LINES)
+@repaired:
 	and #($ff-RESCAN-SCANNING-RESEED)
 	sta __discover_context,x
 @return:
+	rts
+.endproc
+
+;*******************************************************************************
+; NEXT SCAN
+; Selects a buffer to repair before checking deferred definitions.
+; OUT:
+;   - .X: buffer to scan
+;   - .C: set when all repairs and checks are finished
+.proc next_scan
+	ldx src::numbuffers
+@repair:
+	dex
+	bmi @checks
+	lda __discover_context,x
+	bpl @repair
+	clc
+	rts
+
+@checks:
+	ldx #$00
+@next:	cpx src::numbuffers
+	bcs @done
+	lda __discover_context,x
+	and #CHECK_LINES
+	bne @done
+	inx
+	bne @next
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; HOLD EDIT
+; Selects the line being edited, if any, to be skipped by a scan
+; IN:
+;   - src::activebuff: editor buffer
+;   - src::line: line being edited
+; OUT:
+;   - hold_buffer: buffer with unfinished text, or $ff if there is none
+;   - hold_line: line being edited
+.proc hold_edit
+	ldx #$ff
+	lda errlog::editpending
+	lsr
+	bcc :+
+	ldx src::activebuff
+:	stx hold_buffer
+	ldxy src::line
+	stxy hold_line
 	rts
 .endproc
 
@@ -2215,59 +2415,34 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 ;   - src::numbuffers: number of open source buffers
 .export __discover_refresh
 .proc __discover_refresh
-	ldx #$ff
-	lda errlog::editpending
+	lda __discover_recheck
 	beq :+
-::refresh_for_check:
-	ldx src::activebuff
-:	stx hold_buffer
-	ldxy src::line
-	stxy hold_line
-	ldx #$00
-	txa
-	pha
-
-	; find the next open buffer marked for a scan
-@next:	cpx src::numbuffers
-	bcs @done
-	lda __discover_context,x
-	bpl @advance
-	pla
-	bne :+
+	CALL FINAL_BANK_ERRLOG, __errlog_recheck_duplicates
+:	jsr hold_edit
+	jsr next_scan
+	bcs @empty
 	CALL FINAL_BANK_DEBUG, working::show
-:	lda #$01
-	pha
-	txa
-	pha
 	lda src::activebuff
 	pha
+	worker_store mem::linebuffer, saved_text, MAX_LINE_LEN+1
+@next:	jsr next_scan
+	bcs @done
 	txa
 	cmp src::activebuff
 	beq :+
-	CALLMAIN src::setbuff
-
-	; save the displayed line while scanning this buffer
-:	worker_store mem::linebuffer, saved_text, MAX_LINE_LEN+1
-@scan:	jsr repair_step
-	ldx src::activebuff
-	lda __discover_context,x
-	bmi @scan
-	worker_load saved_text, mem::linebuffer, MAX_LINE_LEN+1
-	pla
+	CALLMAIN __src_scan_buffer
+:	jsr repair_step
+	jmp @next
+@done:	pla
 	cmp src::activebuff
 	beq :+
-	CALLMAIN src::setbuff
-:	pla
-	tax
-@advance:
-	inx
-	bne @next
-@done:	pla
-	lsr			; carry reports whether any buffer was reindexed
-	bcc :+
+	CALLMAIN __src_scan_buffer
+:	worker_load saved_text, mem::linebuffer, MAX_LINE_LEN+1
 	CALL FINAL_BANK_DEBUG, working::hide
+	CALL FINAL_BANK_ERRLOG, __errlog_report_checks
 	sec
-:
+	rts
+@empty:	clc
 	rts
 .endproc
 
@@ -2277,23 +2452,33 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 ; IN:
 ;   - src::activebuff: editor buffer
 ;   - src::line: line being edited
+.export __discover_idle
 .proc __discover_idle
-	lda src::activebuff
-	cmp src::numbuffers
-	bcs @clear
-	tax
-	lda __discover_context,x
-	bpl @prefix
-	lda errlog::editpending
-	bne @prefix
-	lda #$ff
-	sta hold_buffer
-	CALLMAIN text::savebuff
+	jsr next_scan
+	bcs @prefix
+	txa
+	pha
+	jsr hold_edit
+	pla
+	ldx src::activebuff
+	stx idle_buffer
+	cmp idle_buffer
+	beq :+
+	CALLMAIN __src_scan_buffer
+:	CALLMAIN text::savebuff
 	jsr repair_step
-	JUMPMAIN text::restorebuff
+	lda idle_buffer
+	cmp src::activebuff
+	beq :+
+	CALLMAIN __src_scan_buffer
+:	CALLMAIN text::restorebuff
+	JUMP FINAL_BANK_ERRLOG, __errlog_report_checks
 
 	; scan up to the line being edited
 @prefix:
+	lda src::activebuff
+	cmp src::numbuffers
+	bcs @clear
 	ldxy src::line
 	stxy ref_line
 	jsr seek_context
@@ -2308,7 +2493,8 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	; collect the names typed so far on this line
 @prepare:
 	lda errlog::editpending
-	beq @clear
+	lsr
+	bcc @clear
 	jsr restore_context
 	ldx #$00
 @length:
@@ -2318,40 +2504,11 @@ BANKED_SEG "MACROCODE", FINAL_BANK_MACROS
 	cpx #MAX_LINE_LEN+1
 	bcc @length
 @stage:	jsr prepare_plan
+	bcc @clear
+	lda #$ff
+	sta plan_column		; retry the incomplete plan on the next idle visit
+	rts
 @clear:	lda #$00
 	sta __discover_pending
-	rts
-.endproc
-
-BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
-.import __label_poll
-
-;*******************************************************************************
-; EDITOR GET KEY
-; Reads a key or runs one scan step while the keyboard buffer is empty
-; OUT:
-;   - .A: editor key or zero
-;   - .Z: set when no key is ready
-.export __discover_get_key
-.proc __discover_get_key
-	jsr __label_poll
-	beq @idle
-
-	; prepare the command's destination on the next idle poll
-	sta __discover_pending
-	rts
-
-@idle:	lda __discover_pending
-	bne @pending
-	ldx src::activebuff
-	lda __discover_context,x
-	bpl @empty
-	lda errlog::editpending
-	bne @empty
-@pending:
-	lda $c6
-	bne @empty		; input is waiting for a free edit slot
-	CALL FINAL_BANK_MACROS, __discover_idle
-@empty:	lda #$00
 	rts
 .endproc

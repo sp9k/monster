@@ -3,6 +3,8 @@ SYM_NODES   = 1
 SYM_INDEXES = 2
 SYM_NAMES   = 3
 
+SYM_NAME_BLOCK = $08	; bytes of each name to compare at a time
+
 ; Bits in the FILE byte of a symbol record.
 LABEL_ASSEMBLED = $80
 LABEL_FILE_MASK = $7f

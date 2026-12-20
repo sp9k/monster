@@ -84,6 +84,7 @@ __sid_config_irq:
 ;*******************************************************************************
 ; SID CALL
 .import cur_rombank
+.export __sid_dispatch = sid_call
 .proc sid_call
 	php
 	sei
@@ -124,21 +125,21 @@ BANKED_CODE "SIDCODE", FINAL_BANK_SID
 	pha
 	rts
 lo: .lobytes config_irq-1, tick-1, cia_tick-1, stop-1, toggle-1, restart-1
+	.lobytes frame_tick-1
 hi: .hibytes config_irq-1, tick-1, cia_tick-1, stop-1, toggle-1, restart-1
+	.hibytes frame_tick-1
 .endproc
 
 ;*******************************************************************************
 ; STOP
 ; Stops playback and prepares the player for a new song to be loaded
 .proc stop
-	jsr clear_sid
-	rts
+	; fall through to clear_sid
 .endproc
 
 ;*******************************************************************************
 ; CLEAR SID
-; Clears the SID registers and playback state, and disables the raster
-; interrupt.
+; Clears the SID registers and playback state.
 .proc clear_sid
 	lda #$00
 	sta __sid_active
@@ -148,8 +149,6 @@ hi: .hibytes config_irq-1, tick-1, cia_tick-1, stop-1, toggle-1, restart-1
 :	sta $d400,x
 	dex
 	bpl :-
-
-	jsr config_irq
 	rts
 .endproc
 
@@ -180,37 +179,41 @@ hi: .hibytes config_irq-1, tick-1, cia_tick-1, stop-1, toggle-1, restart-1
 
 @volume:
 	sta $d418		; set volume off (if pausing) or to full if not
-	jsr config_irq
 
 @done:	rts
 .endproc
 
 ;*******************************************************************************
 ; CONFIG IRQ
-; Enables the VIC raster interrupt for a "VBI" tune, or disables it when
-; stopped, paused, or playing a CIA-based tune.
+; Arms the editor frame interrupt after IRQ installation or song init.
 .proc config_irq
-	lda $d01a
-	and #$fe
-	sta $d01a		; disable the raster source
-	lda #$01
-	sta $d019		; discard stale raster event (if any)
-
-	lda __sid_active
-	beq @done
-
-	lda cia_timed
-	bne @done
-
 	lda $d011
 	and #$7f
 	sta $d011		; compare line < 256, preserve display settings
 	lda #250
 	sta $d012
+	lda #$01
+	sta $d019
 	lda $d01a
 	ora #$01
 	sta $d01a
+	rts
+.endproc
 
+.import __idle_quiet
+
+;*******************************************************************************
+; FRAME TICK
+; Plays a video-timed tune on its frame interrupt.
+; IN:
+;   - cia_timed: selected tune's timing mode
+.proc frame_tick
+	lda __idle_quiet
+	beq :+
+	dec __idle_quiet
+:	lda cia_timed
+	bne @done
+	jmp tick
 @done:	rts
 .endproc
 

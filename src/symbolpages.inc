@@ -4,6 +4,7 @@
 .import __sympage_store
 .import __sympage_copy_record
 .import __sympage_copy_edit
+.import __sympage_copy_name
 .import __sympage_name_buffer
 .import __sympage_scope_buffer
 .import __sympage_link_owner_set
@@ -18,6 +19,7 @@
 .endif
 	copy_record = __sympage_copy_record
 	copy_edit   = __sympage_copy_edit
+	copy_name   = __sympage_copy_name
 	name_buffer = __sympage_name_buffer
 	scope_buffer = __sympage_scope_buffer
 	link_owner_set = __sympage_link_owner_set

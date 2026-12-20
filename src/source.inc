@@ -22,8 +22,6 @@
 .import __src_end
 .import __src_force_set
 .import __src_get
-.import __src_getin
-.import __src_getwide
 .import __src_getflags
 .import __src_goto
 .import __src_get_filename
@@ -71,6 +69,11 @@ LOG_BUFFER  = MAX_SOURCES 	; reserved buffer for logging
 
 FLAG_DIRTY = 1	; flag that source buffer has been changed since last save
 
+; discovery uses the upper bits in the same per-buffer flags
+CHECK_LINES = $10	; completed definitions awaiting validation
+RESCAN = $80		; source definitions need rediscovery
+SCANNING = $40		; an incremental pass has started
+
 GAPSIZE = $100	; size of gap in gap buffer
 
 .scope src
@@ -100,8 +103,6 @@ GAPSIZE = $100	; size of gap in gap buffer
 	filename         = __src_get_filename
 	forceset         = __src_force_set
 	get              = __src_get
-	getin            = __src_getin
-	getwide          = __src_getwide
 	getflags         = __src_getflags
 	goto             = __src_goto
 	home             = __src_home

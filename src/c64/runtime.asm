@@ -187,7 +187,7 @@ nop_handler:
 ; GO
 .export __run_go
 .proc __run_go
-	sei
+	jsr irq::off
 	jsr __sid_stop
 	TRACE_ON
 

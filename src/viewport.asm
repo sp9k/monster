@@ -241,7 +241,7 @@ SET_CUR_BANK FINAL_BANK_VSCREEN
 
 :	CALLMAIN src::pushp
 	CALLMAIN src::home
-	CALLMAIN src::getwide
+	CALLMAIN src::get
 
 	ldy #$00
 :	lda mem::linebuffer,y
@@ -254,7 +254,7 @@ SET_CUR_BANK FINAL_BANK_VSCREEN
 	pha			; save the first line's length
 	CALLMAIN src::lineend
 	CALLMAIN src::next
-	CALLMAIN src::getwide
+	CALLMAIN src::get
 	pla
 	tax
 	jsr append_joined
@@ -399,7 +399,7 @@ SET_CUR_BANK FINAL_BANK_VSCREEN
 	jmp @skip
 
 @suffix:
-	CALLMAIN src::getwide
+	CALLMAIN src::get
 	ldx @prefixlen
 	jsr append_joined
 

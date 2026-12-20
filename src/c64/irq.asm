@@ -11,12 +11,19 @@
 .export __irq_off
 .proc __irq_off
 	sei
+	ldx $01
+	lda #$36
+	sta $01
+	lda $d01a
+	and #$fe
+	sta $d01a		; config_irq acknowledges before enabling it again
+	stx $01
 	rts
 .endproc
 
 ;*******************************************************************************
 ; IRQ ON
-; Install the editor IRQ and restore the current tune's raster IRQ source.
+; Installs the editor IRQ and enables its video-frame keyboard scan.
 .export __irq_on
 .proc __irq_on
 	sei
@@ -123,7 +130,7 @@ ctrlcodes:
 
 ;*******************************************************************************
 ; SYS_UPDATE
-; Dispatch video-frame music separately from CIA keyboard/music events.
+; Scans the keyboard each frame and services the two SID timing sources.
 ; It is relocated to a place where it may be called from any bank
 .proc sys_update
 	lda $01
@@ -136,32 +143,27 @@ ctrlcodes:
 	cld
 	lda $d019
 	and $d01a
-	and #1
-	beq @cia
+	lsr
+	bcc @cia
 	lda #1
 	sta $d019
-	jsr __sid_tick
+	; scan once per frame, including frames without a playing tune
+	lda $f5
+	pha
+	lda $f6
+	pha
+	jsr $ea87
+	pla
+	sta $f6
+	pla
+	sta $f5
+	ldx #SID_FRAME_TICK
+	jsr __sid_dispatch
 
-@cia:	lda $dc0d		; read/ack CIA sources once
-	and #1			; timer A: keyboard, and CIA-timed music
-	beq @done
+@cia:	lda $dc0d		; acknowledge all CIA sources once
+	lsr
+	bcc @done
 	jsr __sid_cia_tick
-
-	; save $f5-$f6
-        lda $f5
-	sta @savef5
-        lda $f6
-	sta @savef6
-
-	jsr $ea87	; scan the keyboard
-
-@keydone:
-@savef5=*+1
-	lda #$00
-        sta $f5
-@savef6=*+1
-	lda #$00
-        sta $f6
 
 @done:
 	; keep VIC in bank 0 (screen @ $0400 / charset @ $1800)

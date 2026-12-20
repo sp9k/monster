@@ -19,7 +19,7 @@
 .ifdef c64
 .import __edit_load_sid
 .endif
-.import __edit_refresh
+.import __edit_refresh, __edit_refresh_status
 .import __edit_redrawline
 .import __edit_refreshline
 .import __edit_render_row
@@ -64,6 +64,7 @@
 	load_sid        = __edit_load_sid
 .endif
 	refresh         = __edit_refresh
+	refresh_status  = __edit_refresh_status
 	redrawline      = __edit_redrawline
 	refreshline     = __edit_refreshline
 	render_row      = __edit_render_row

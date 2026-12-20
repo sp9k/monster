@@ -128,7 +128,7 @@ SET_CUR_BANK FINAL_BANK_VSCREEN
 @restore:
 	; fix cursor position for newly formatted line
 	CALLMAIN src::home
-	CALLMAIN src::getwide
+	CALLMAIN src::get
 
 	; touch up source and cursor position, accounting for all the
 	; characters inserted and deleted during the formatting
@@ -248,6 +248,6 @@ SET_CUR_BANK FINAL_BANK_VSCREEN
 .proc refresh
 	CALLMAIN src::pushp
 	CALLMAIN src::home
-	CALLMAIN src::getwide
+	CALLMAIN src::get
 	JUMPMAIN src::popgoto
 .endproc

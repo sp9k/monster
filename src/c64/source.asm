@@ -531,22 +531,6 @@ readbuf: .res READ_CHUNK
 .endproc
 
 ;*******************************************************************************
-; GET IN
-; Reads the line at the cursor into the given address
-; IN:
-;  - .XY: destination to copy to
-; OUT:
-;  - (.XY): a line of text from the cursor position (0-terminated)
-.pushseg
-.segment "GUICODE"
-.export __src_getin
-.proc __src_getin
-	lda #LINESIZE
-
-	; fall through __src_readspan
-.endproc
-
-;*******************************************************************************
 ; READSPAN
 ; Reads the given number of bytes into the given buffer
 ; IN:
@@ -554,6 +538,8 @@ readbuf: .res READ_CHUNK
 ;   - .XY: destination to read to
 ; OUT:
 ;   - .Y: count of bytes read, excluding the terminator
+.pushseg
+.segment "GUICODE"
 .export __src_readspan
 .proc __src_readspan
 @limit=zp::banktmp

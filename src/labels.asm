@@ -1462,7 +1462,18 @@ __label_find_exact = find_exact
 	cmp edit_file
 	bne :+
 	jsr enqueue_edit
-:	jsr reset_edit_cache
+:	lda zp::label_fileid
+	cmp #MAX_FILES
+	bcs @space_check
+	jsr ready_bit
+	beq @space_check
+	lda zp::label_fileid
+	jsr file_queue_head
+	bne @space_check
+	lda zp::label_fileid
+	jsr settle_file
+@space_check:
+	jsr reset_edit_cache
 	jsr @space
 	bcc @select
 
@@ -2708,7 +2719,13 @@ same_file:
 ;  - .Z: set if the char in .A is any separator
 .proc isseparator
 @xsave=zp::util
-	jsr iswhitespace
+	; do fast check for alpha + '@'
+	cmp #$40
+	bcc @other
+	cmp #$5b
+	bcc @done
+
+@other:	jsr iswhitespace
 	beq @done
 
 	stx @xsave
@@ -3702,7 +3719,14 @@ edit_current_end = rd
 	bne @check
 	DISCOVERY_LOAD located_lo
 	beq @empty
-@check:	jsr cache_edit
+@check:	lda @file
+	jsr ready_bit
+	beq @cache
+	lda @file
+	jsr file_queue_head
+	beq @empty		; if entire file is being invalidated -> done
+
+@cache:	jsr cache_edit
 	bne @range
 @empty:	rts
 
@@ -3774,7 +3798,13 @@ edit_current_end = rd
 	jsr enqueue_edit
 
 	; save the new range and its line offset
-@new:	jsr reserve_edit_slot
+@new:	lda edit_free
+	bne @slot
+	lda event_file
+	jsr invalidate_queued_file
+	jmp @done
+
+@slot:	jsr reserve_edit_slot
 	lda event_file
 	sta edit_file
 	ldxy event_prefix
@@ -3891,23 +3921,13 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 
 ;*******************************************************************************
 ; RESERVE EDIT SLOT
-; Reserves a slot for a new range, finishing a batch if the pool is full
+; Reserves an available slot for a new edit range.
+; IN:
+;   - .A: nonzero free-list head or unused slot index
 ; OUT:
-;   - edit_slot_id: slot reserved for the new range
+;   - edit_slot_id: reserved slot
 .proc reserve_edit_slot
-	lda edit_free
-@slot:	bmi @unused
-	bne @reuse
-
-	; make room for another range within the current editor command
-	CALL FINAL_BANK_DEBUG, working::show
-@retry:	lda #EDIT_BATCH_SIZE
-	jsr preserve_step
-	lda edit_free
-	beq @retry
-	CALL FINAL_BANK_DEBUG, working::hide
-	lda edit_free
-	jmp @slot
+	bpl @reuse
 
 @unused:
 	; $c1..$ff encode untouched slots $01..$3f, followed by zero
@@ -3941,24 +3961,8 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 	bmi @done
 	jsr ready_bit
 	bne @write
-
-	; mark the file ready and start an empty queue
-	lda edit_masks,y
-	ora edit_ready,x
-	sta edit_ready,x
-	lda edit_jobs
-	bne :+
-	ldx edit_file		; start the first idle visit at this file
-	dex
-	stx work_file
-:	inc edit_jobs
 	lda edit_file
-	jsr file_queue
-	lda #$00
-	tay
-	jsr write_node_byte
-	ldy #MAX_FILES
-	jsr write_node_byte
+	jsr start_file_queue
 
 	; store the range and the number of symbols present at the edit
 @write:	lda edit_slot_id
@@ -3997,6 +4001,59 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 	lda #$ff
 	sta edit_file
 @done:	rts
+.endproc
+
+;*******************************************************************************
+; START FILE QUEUE
+; Adds a file with an empty range list to the idle worker.
+; IN:
+;   - .A: file ID
+;   - .XY: byte index and bit index from ready_bit
+.proc start_file_queue
+	pha
+	lda edit_masks,y
+	ora edit_ready,x
+	sta edit_ready,x
+	pla
+	ldx edit_jobs
+	bne :+
+	tax
+	dex
+	stx work_file
+:	inc edit_jobs
+	jsr file_queue
+	lda #$00
+	tay
+	jsr write_node_byte
+	ldy #MAX_FILES
+	jmp write_node_byte
+.endproc
+
+.import __discover_queue_rescan
+
+;*******************************************************************************
+; INVALIDATE QUEUED FILE
+; Replaces an overflowing file's ranges with a source rescan. A ready file
+; with an empty list has no usable locations until its old ones are cleared.
+; IN:
+;   - .A: edited file ID
+;   - src::activebuff: its source buffer
+.proc invalidate_queued_file
+	pha
+	jsr ready_bit
+	bne @release
+	pla
+	jsr start_file_queue
+	jmp @rescan
+@release:
+	pla
+	ldx #$00
+	cmp work_file
+	bne :+
+	stx work_stop
+:	jsr release_ranges
+@rescan:
+	JUMP FINAL_BANK_MACROS, __discover_queue_rescan
 .endproc
 
 ;*******************************************************************************
@@ -4090,11 +4147,15 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 @file = temp+4
 	lda lineno
 	ora lineno+1
-	jeq @done
+	bne :+
+	rts
+:
 	lda file_id
 	and #LABEL_FILE_MASK
 	cmp #MAX_FILES
-	bcs @done
+	bcc :+
+	rts
+:
 	ldx edit_jobs
 	bne :+
 	cmp edit_file
@@ -4113,6 +4174,13 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 	jsr ready_bit
 	beq @pending
 	lda @file
+	jsr file_queue_head
+	bne :+
+	sta lineno
+	sta lineno+1
+	beq @restore
+:	sta @scratch
+	lda @file
 	cmp work_file
 	bne @head
 	lda work_stop
@@ -4127,8 +4195,7 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 	lda work_stop
 	jsr range_next		; this symbol already received the active batch
 	jmp @apply
-@head:	lda @file
-	jsr file_queue_head
+@head:	lda @scratch
 @apply:	ldx #$00
 	jsr apply_ranges
 
@@ -4234,45 +4301,49 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 .endproc
 
 ;*******************************************************************************
-; POLL
-; Advances queued updates while idle or while input waits for a free slot
+; LONG EDIT
+; Checks whether publishing a definition could drain a long location update.
+; IN:
+;   - __label_num: symbol table size
 ; OUT:
-;   - .A: UI key, or zero if no key was read
-;   - .Z: set if no key was read
-.export __label_poll
-.proc __label_poll
-	lda edit_free
-	bne @input
+;   - .C: set if location updates should run in the background
+.export __label_long_edit
+.proc __label_long_edit
 	lda edit_jobs
-	beq @input
-	lda key::restore_pending
-	beq @work		; leave keys buffered until a slot is free
+	bne @size
+	lda edit_file
+	bmi @ready
+@size:	lda __label_num
+	cmp #<BUSY_RECORDS
+	lda __label_num+1
+	sbc #>BUSY_RECORDS
+	rts
+@ready:	clc
+	rts
+.endproc
 
-@input:
-	CALLMAIN key::getch
-	ldx key::restore_pending
-	beq @key
-	lda #K_RESTORE
-	sta key::raw
-@key:	cmp #$00
-	bne @done
-
-	; check for pending work between editor commands
+;*******************************************************************************
+; IDLE STEP
+; Applies one queued symbol update between editor commands.
+; OUT:
+;   - .C: set if busy or a symbol update was attempted
+.export __label_idle_step
+.proc __label_idle_step
 	lda edit_depth
-	bne @empty
+	bne @busy
 	lda __label_num
 	ora __label_num+1
 	beq @empty
 	lda edit_file
-	cmp #$ff
-	bne @work
+	bpl @work
 	lda edit_jobs
 	beq @empty
 @work:	lda #EDIT_BATCH_SIZE
 	jsr preserve_step
-@empty:
-	lda #$00
-@done:	rts
+@busy:	sec
+	rts
+@empty:	clc
+	rts
 .endproc
 
 ;*******************************************************************************
@@ -4391,6 +4462,10 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 
 	; freeze the batch boundary so later edits start a separate walk
 	lda @head
+	bne @batch
+	lda #$ff		; invalidate one old location per visit
+	sta work_stop
+	bne @first
 @batch:	sta work_stop
 	dec @limit
 	beq @first
@@ -4414,12 +4489,17 @@ edit_masks: .byte $01,$02,$04,$08,$10,$20,$40,$80
 	beq @next
 
 	; apply the batch and update the count if the location was removed
-	ldx work_stop
 	lda @head
+	bne @map
+	sta lineno
+	sta lineno+1
+	beq @removed
+@map:	ldx work_stop
 	jsr apply_ranges
 	lda lineno
 	ora lineno+1
 	bne @store
+@removed:
 	ldx work_file
 	jsr decrement_locations
 @store:	jsr store_line
@@ -5160,37 +5240,22 @@ change_name:
 	JUMP ALPHA_BANK, update_alpha
 
 ;*******************************************************************************
-; COMPARE RECORD NAME
-; Compares a name in the pool with the spelling of a symbol.
+; RECORD NAME
+; Reads the location of a symbol's spelling.
 ; IN:
-;  - r4: word offset of the name to compare
-;  - .XY: candidate symbol ID
+;  - .XY: symbol ID
 ; OUT:
-;  - .C, .Z: unsigned comparison
-.proc compare_record_name
-@needle = r4
-@candidate = r6
-@byte = rc
+;  - r6: word offset of the name in SYM_NAMES
+.proc record_name
+@name = r6
 	jsr record_pointer
 	ldy #LABEL_NAME
 	PAGE_LOAD label, SYM_RECORDS
-	sta @candidate
+	sta @name
 	iny
 	PAGE_LOAD label, SYM_RECORDS
-	sta @candidate+1
-
-	ldy #0
-@loop:	PAGE_LOAD @candidate, SYM_NAMES
-	sta @byte
-	PAGE_LOAD @needle, SYM_NAMES
-	cmp @byte
-	bne @done
-	cmp #0
-	beq @equal
-	iny
-	bne @loop
-@equal:	sec
-@done:	rts
+	sta @name+1
+	rts
 .endproc
 
 .ifdef c64
@@ -5272,15 +5337,87 @@ ALPHA_BASE = label_names_sorted_ids
 ; OUT:
 ;  - .C, .Z: unsigned name comparison, with ID breaking ties
 .proc compare_alpha
+@needle       = r4
+@candidate    = r6
 @candidate_id = ra
+@offset       = rc
 	CALL FINAL_BANK_SYMBOLS, id_by_alpha_index
 	stxy @candidate_id
 	cmpw id
 	beq @done
-	CALL FINAL_BANK_SYMBOLS, compare_record_name
-	bne @done
-	ldxy id
+	CALL FINAL_BANK_SYMBOLS, record_name
+
+	; reserve stack space for a block of each name
+	tsx
+	txa
+	sec
+	sbc #SYM_NAME_BLOCK*2
+	tax
+	txs
+	lda #$00
+	sta @offset
+
+	; copy the next block of both names
+@block:	tsx
+	inx
+	stx zp::bankaddr0
+	lda @needle
+	clc
+	adc @offset
+	tax
+	ldy @needle+1
+	bcc :+
+	iny
+:	CALL FINAL_BANK_SYMBOLS, sympage::copy_name
+	tsx
+	txa
+	clc
+	adc #SYM_NAME_BLOCK+1
+	sta zp::bankaddr0
+	lda @candidate
+	clc
+	adc @offset
+	tax
+	ldy @candidate+1
+	bcc :+
+	iny
+:	CALL FINAL_BANK_SYMBOLS, sympage::copy_name
+
+	tsx
+	ldy #SYM_NAME_BLOCK
+@char:	lda $0101,x
+	cmp $0101+SYM_NAME_BLOCK,x
+	bne @release
+	cmp #$00
+	beq @equal
+	inx
+	dey
+	bne @char
+
+	; advance by the block size in words
+	lda @offset
+	;sec
+	adc #SYM_NAME_BLOCK/2-1
+	sta @offset
+	bne @block
+
+@equal:	ldxy id
 	cmpw @candidate_id
+
+	; release the blocks, keeping the result of the comparison
+@release:
+	php
+	pla
+	tay
+	tsx
+	txa
+	clc
+	adc #SYM_NAME_BLOCK*2
+	tax
+	txs
+	tya
+	pha
+	plp
 @done:	rts
 .endproc
 
@@ -5482,21 +5619,52 @@ ALPHA_BASE = label_names_sorted_ids
 :	lda #$90
 	jsr alpha_dma
 .else
+	ldy @size
 	lda @insert
 	beq @up
-	ldy @size
-:	dey
+	tya
+	bpl @down
+
+	; move a full block up from its last byte
+@downblock:
+	.repeat 16
+	dey
+	lda (@src),y
+	sta (@dst),y
+	.endrepeat
+	tya
+	bne @downblock
+	beq @copied
+
+	; move the last partial block
+@down:	dey
 	lda (@src),y
 	sta (@dst),y
 	tya
-	bne :-
-	jmp @copied
-@up:	ldy #0
-:	lda (@dst),y
+	bne @down
+	beq @copied
+
+@up:	tya
+	bmi @fullup
+	ldy #$00
+@uppart:
+	lda (@dst),y
 	sta (@src),y
 	iny
 	cpy @size
-	bcc :-
+	bcc @uppart
+	bcs @copied
+
+	; move a full block down from its first byte
+@fullup:
+	ldy #$00
+@upblock:
+	.repeat 16
+	lda (@dst),y
+	sta (@src),y
+	iny
+	.endrepeat
+	bpl @upblock
 .endif
 
 @copied:
@@ -5512,7 +5680,7 @@ ALPHA_BASE = label_names_sorted_ids
 @remaining:
 	lda @left
 	ora @left+1
-	bne @next
+	jne @next
 .ifdef c64
 	lda #128
 	sta @size

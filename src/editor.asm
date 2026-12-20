@@ -32,6 +32,7 @@
 .include "gui.inc"
 .include "guis.inc"
 .include "help.inc"
+.include "idle.inc"
 .include "io.inc"
 .include "kernal.inc"
 .include "key.inc"
@@ -330,7 +331,7 @@ guidismissall = gui::dismissall
 	jsr use_replace_cursor
 	jsr enter_command
 
-main:	CALL FINAL_BANK_SYMBOLS, discover::get_key
+main:	CALL FINAL_BANK_SYMBOLS, idle::poll
 	beq @done
 	cmp #K_RETURN
 	bne :+
@@ -3246,12 +3247,18 @@ __edit_universal_key:
 	lda #1
 	sta fmt::enable
 	jsr fmt_line
-	pla			; restore the automatic setting, preserving the result in .C
-	sta fmt::enable
+	pla
 	bcs @error
+	bne @restore
+
+	; finish an explicit check before turning automatic diagnostics off
+	CALL FINAL_BANK_MACROS, discover::refresh
+	lda #$00
+@restore:
+	sta fmt::enable
 	jsr line_navigated
 	jmp errlog::refresh
-@error:
+@error:	sta fmt::enable
 	jmp errlog::show
 @done:	rts
 .endproc
@@ -4740,7 +4747,8 @@ write_result = @write_result
 	lda errlog::editpending	; formatting may have edited the definition
 	beq :+
 	CALL FINAL_BANK_SYMBOLS, discover::finish_line
-	lsr errlog::editpending	; clear the edit flag
+	lda #$00
+	sta errlog::editpending
 :	pla			; restore indent hint
 	clc
 	rts
@@ -5952,16 +5960,17 @@ clear_message = text::clrinfo
 .proc next_drive
 	lda zp::device
 	cmp #$0f
-	bcs drive_changed
+	bcs __edit_refresh_status
 	inc zp::device
 
-	; fall through to drive_changed
+	; fall through to __edit_refresh_status
 .endproc
 
 ;*******************************************************************************
-; DRIVE CHANGED
-; Redraws the status row with the new drive number.
-.proc drive_changed
+; REFRESH STATUS
+; Redraws the status row with current editor information.
+.export __edit_refresh_status
+.proc __edit_refresh_status
 	jsr ui::update_statusline
 	jmp draw_status_bar
 .endproc
@@ -5971,9 +5980,9 @@ clear_message = text::clrinfo
 .proc prev_drive
 	lda zp::device
 	cmp #$09
-	bcc drive_changed
+	bcc __edit_refresh_status
 	dec zp::device
-	jmp drive_changed
+	jmp __edit_refresh_status
 .endproc
 
 ;*******************************************************************************
@@ -7573,4 +7582,4 @@ command_vecs_lo: .lobytes cmd_vecs
 command_vecs_hi: .hibytes cmd_vecs
 
 ; Source reads for the editor include the offscreen columns.
-editor_getline = src::getwide
+editor_getline = src::get

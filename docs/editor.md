@@ -642,9 +642,10 @@ With automatic formatting enabled, the editor checks a line when you press
 line checks the syntax of the line being left without formatting it (or preventing the move
 like RETURN does).
 
-In insert mode, {c64-key}`RETURN` checks and formats the completed line. If it
-has an error, it is displayed immediately and the newline is aborted to allow
-you to correct the error.
+In insert mode, {c64-key}`RETURN` checks and formats the completed line. If the line
+contains an error, it is displayed and the newline is aborted to allow you to correct it.
+Some error checking occurs in the background, so in some cases (e.g. duplicate label
+declaration) the newline will be accepted and the error will be reported asynchronously.
 
 Use {c64-keys}`Shift + RETURN` to force a newline to be inserted despite it
 containing an error. The invalid line is left unformatted.

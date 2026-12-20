@@ -324,6 +324,23 @@ BANKED_SEG "LABELS", FINAL_BANK_SYMBOLS
 	jmp copy_symbol
 .endproc
 
+;*******************************************************************************
+; COPY NAME
+; Copies part of a symbol name to the stack page.
+; IN:
+;   - .XY:           word offset in SYM_NAMES
+;   - zp::bankaddr0: LSB of the destination
+.export __sympage_copy_name
+.proc __sympage_copy_name
+	stxy zp::bankaddr1
+	lda #$01
+	sta zp::bankaddr0+1
+	lda #SYM_NAME_BLOCK
+	sta page_count
+	lda #SYM_NAMES
+	jmp copy_symbol
+.endproc
+
 .ifdef c64
 ;*******************************************************************************
 ; COPY INDEX KEY

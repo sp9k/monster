@@ -13,7 +13,8 @@
 .include "debug.inc"
 .include "debuginfo.inc"
 .include "discovery.inc"
-.import __discover_valid
+.import __discover_valid, __discover_context, __discover_next_line
+.import __discover_recheck
 .include "draw.inc"
 .include "edit.inc"
 .include "errlogconst.inc"
@@ -89,7 +90,8 @@ __errlog_asmerrors: .byte 0	; assembly error count, independent of visible entri
 .export __errlog_navpending
 __errlog_navpending: .byte NAV_NONE
 
-; flags if current line needs validation when navigated from
+; bit 0 holds unfinished text out of discovery; bit 7 marks an unchanged
+; line moved by opening a blank above it. Both are checked upon departure.
 .export __errlog_editpending
 __errlog_editpending: .byte 0
 
@@ -98,6 +100,13 @@ generation: .word 0
 dismiss_generation: .word 0
 .pushseg
 .segment "UNDO_VARS"
+; pending lines are remapped by edits, including undo replay
+CHECK_SLOTS = $04
+check_owner:  .byte 0
+check_notice: .byte 0
+check_counts: .res MAX_SOURCES
+check_los:    .res MAX_SOURCES*CHECK_SLOTS
+check_his:    .res MAX_SOURCES*CHECK_SLOTS
 meta_errors:       .byte 0
 meta_breakpoints:  .byte 0
 meta_dismissals:   .byte 0
@@ -437,6 +446,7 @@ getline:
 :
 	lda #0
 	sta numdismissed
+	sta check_notice
 	; fall through to clear
 .endproc
 
@@ -1513,6 +1523,247 @@ getline:
 .endproc
 
 ;*******************************************************************************
+; CHECK SLOTS
+; Finds the pending definition slots belonging to one buffer.
+; IN:
+;   - .X: buffer number
+; OUT:
+;   - .X: first slot
+;   - .Y: number of stored lines
+.proc check_slots
+	lda check_counts,x
+	cmp #CHECK_SLOTS
+	bcc :+
+	lda #CHECK_SLOTS
+:	tay
+	txa
+	asl
+	asl
+	tax
+	rts
+.endproc
+
+;*******************************************************************************
+; FIND PENDING DEFINITION
+; Looks for a completed line in the active buffer's pending checks.
+; IN:
+;   - .X: buffer number
+;   - r0-r1: physical line
+; OUT:
+;   - .C: set on a match
+;   - .X: matching slot or the next slot
+.proc find_pending_definition
+@line = r0
+	jsr check_slots
+@next:	dey
+	bmi @miss
+	lda check_los,x
+	cmp @line
+	bne @advance
+	lda check_his,x
+	cmp @line+1
+	beq @done
+@advance:
+	inx
+	bne @next		; branch always
+@miss:	clc
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; DEFER DEFINITION
+; Schedules a duplicate check for the completed source line.
+; IN:
+;   - src::line: line to validate in the active buffer
+.export __errlog_defer_definition
+.proc __errlog_defer_definition
+	ldxy src::line
+	lda src::activebuff
+	; fall through to queue_definition
+.endproc
+
+;*******************************************************************************
+; QUEUE DEFINITION
+; Remembers a line to check when all source locations are current.
+; IN:
+;   - .A: open buffer number
+;   - .XY: completed physical line
+.proc queue_definition
+@line = r0
+	cmp src::numbuffers
+	bcs @done
+	sta check_owner
+	stxy @line
+	tax
+	lda __discover_context,x
+	and #CHECK_LINES
+	bne @lookup
+	sta check_counts,x
+@lookup:
+	jsr find_pending_definition
+	bcs @schedule
+	ldy check_owner
+	lda check_counts,y
+	cmp #CHECK_SLOTS
+	bcs @all
+	lda @line
+	sta check_los,x
+	lda @line+1
+	sta check_his,x
+	ldx check_owner
+	inc check_counts,x
+	bne @schedule
+
+	; a burst exceeding the short list gets a full diagnostic pass
+@all:	bne @schedule		; already marked for a full pass
+	lda #CHECK_SLOTS+1
+	sta check_counts,y
+	lda __discover_context,y
+	and #($ff-SCANNING)
+	sta __discover_context,y
+
+	; restart the scan if it has already passed this line
+@schedule:
+	ldxy @line
+	cmpw __discover_next_line
+	ldx check_owner
+	lda __discover_context,x
+	ora #CHECK_LINES
+	bcs :+
+	and #($ff-SCANNING)
+:	sta __discover_context,x
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; RECHECK DUPLICATES
+; Revisits existing duplicate errors when another definition changes.
+; IN:
+;   - numerrs: number of mapped errors
+.export __errlog_recheck_duplicates
+.proc __errlog_recheck_duplicates
+	lda #$00
+	sta __discover_recheck
+	ldx numerrs
+@next:	dex
+	bmi @done
+	lda errcodes,x
+	cmp #ERR_LABEL_ALREADY_DEFINED
+	bne @next
+	lda errfileids,x
+	bpl @next
+	txa
+	pha
+	lda errfileids,x
+	and #$7f
+	ldy errlineshi,x
+	pha
+	lda errlineslo,x
+	tax
+	pla
+	jsr queue_definition
+	pla
+	tax
+	jmp @next
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; PENDING DEFINITION
+; Tests whether the scan should hold or validate this line.
+; IN:
+;   - __discover_next_line: line being scanned
+; OUT:
+;   - .C: set for a pending line
+.export __errlog_pending_definition
+.proc __errlog_pending_definition
+@line = r0
+	ldxy __discover_next_line
+	stxy @line
+	ldx src::activebuff
+	lda __discover_context,x
+	and #CHECK_LINES
+	beq @no
+	lda check_counts,x
+	cmp #CHECK_SLOTS+1
+	bcs @done
+	jmp find_pending_definition
+@no:	clc
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; CHECKED DUPLICATE
+; Updates only the duplicate diagnostic for a completed line.
+; IN:
+;   - .A: duplicate error or zero
+;   - __discover_next_line: checked physical line
+.export __errlog_checked_duplicate
+.proc __errlog_checked_duplicate
+@line = r0
+	ldx fmt::enable
+	beq @done
+	pha
+	lda src::activebuff
+	ora #LIVE_BUFFER
+	ldxy __discover_next_line
+	jsr getbyline
+	bcs @missing
+	cmp #ERR_LABEL_ALREADY_DEFINED
+	bne @discard
+	pla
+	beq @store
+	rts
+@missing:
+	pla
+	beq @done
+	pha
+	lda numdismissed
+	beq @add
+	jsr current_owners
+	ldxy __discover_next_line
+	stxy @line
+	jsr find_dismissed
+	bcc @discard
+@add:	pla
+@store:	ldx src::activebuff
+	stx @line
+	ldxy __discover_next_line
+	pha
+	jsr set_live
+	pla
+	bcs @done
+	ora #$01		; one for a removal, error code for a new duplicate
+	ora check_notice
+	sta check_notice
+	rts
+@discard:
+	pla
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; REPORT CHECKS
+; Refreshes the open error log and reports a new duplicate after scanning.
+; IN:
+;   - check_notice: changes to live diagnostics since the last update
+.export __errlog_report_checks
+.proc __errlog_report_checks
+	lda check_notice
+	beq @done
+	ldx #$00
+	stx check_notice
+	cmp #$01
+	beq @refresh
+	lda #ERR_LABEL_ALREADY_DEFINED
+	CALLMAIN edit::typein_error
+	CALLMAIN edit::refresh_status
+@refresh:
+	jmp refresh
+@done:	rts
+.endproc
+
+;*******************************************************************************
 ; INSERTION MODE
 ; The editor scopes this mode around insertion of a blank line. Ordinary
 ; source edits split text and invalidate mapped errors on the split line.
@@ -1711,8 +1962,11 @@ getline:
 	cmp #BLANK_ABOVE
 	bne @shift
 
-	; inserting above shifts the original line too; use the above line as
-	; limit
+	; keep the unchanged line eligible for deferred validation
+	lda #$80
+	sta __errlog_editpending
+
+	; shift the original line along with the lines below it
 	lda @line
 	bne :+
 	dec @line+1
@@ -1792,8 +2046,49 @@ getline:
 ;  - r4:    primary owner ID
 ;  - r5:    alternate debug file ID ($ff if none)
 .proc edit_lines
+	jsr shift_pending_checks
 	jsr edit_annotations
 	jmp shift_dismissed
+.endproc
+
+;*******************************************************************************
+; SHIFT PENDING CHECKS
+; Follows completed lines through inserted and deleted newlines.
+; IN:
+;   - r0-r1: last unshifted line
+;   - r2: signed line offset
+.proc shift_pending_checks
+@line = r0
+@delta = r2
+	ldx src::activebuff
+	lda __discover_context,x
+	and #CHECK_LINES
+	beq @done
+	jsr check_slots
+@next:	dey
+	bmi @done
+
+	; skip slots at or before the last unshifted line
+	lda @line
+	cmp check_los,x
+	lda @line+1
+	sbc check_his,x
+	bcs @advance
+
+	lda @delta
+	bmi @up
+	inc check_los,x
+	bne @advance
+	inc check_his,x
+	bne @advance		; branch always
+@up:	lda check_los,x
+	bne :+
+	dec check_his,x
+:	dec check_los,x
+@advance:
+	inx
+	bne @next		; branch always
+@done:	rts
 .endproc
 
 ;*******************************************************************************
@@ -2016,8 +2311,31 @@ getline:
 ; IN:
 ;  - src::activebuff: buffer being closed (before buffer IDs compact)
 .proc close_buffer
+	lda numerrs		; a scratch definition may disappear
+	sta __discover_recheck
 	lsr __discover_valid	; buffer numbers may be reused or compacted
 @ownerid=r0
+	ldx src::activebuff
+@counts:
+	cpx #MAX_SOURCES-1
+	bcs @slots
+	lda check_counts+1,x
+	sta check_counts,x
+	inx
+	bne @counts
+@slots:	lda src::activebuff
+	asl
+	asl
+	tax
+@move:	cpx #(MAX_SOURCES-1)*CHECK_SLOTS
+	bcs @closed
+	lda check_los+CHECK_SLOTS,x
+	sta check_los,x
+	lda check_his+CHECK_SLOTS,x
+	sta check_his,x
+	inx
+	bne @move
+@closed:
 	jsr __jump_close
 	CALL FINAL_BANK_DEBUG, dbgi::close_source
 	lda #NAV_NONE
@@ -2164,21 +2482,16 @@ getline:
 	pha			; keep the token type for formatting
 	lda check_length
 	CALL FINAL_BANK_SYMBOLS, discover::finish_prefix
-	tax
 	pla
-	cpx #$01		; carry set for a discovery error
-	bcc @result
-	txa
+	clc
 @result:
 	php
 	pha
 	bcs :+
 	lda #0
-:	pha
-	lda src::activebuff
-	sta @buffer
+:	ldx src::activebuff
+	stx @buffer
 	ldxy src::line
-	pla
 	jsr set_live
 	bcc :+
 	lda #$01

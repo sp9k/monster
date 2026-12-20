@@ -134,6 +134,7 @@ segments = {
     "FLASH": Bank(Ram(95), Rom(0), Rom(3), Rom(29)),
     "LINKER_AUX": Bank(Ram(11), Ram(12), Ram(13), Rom(30)),
     "VIEWERS": Bank(Rom(1), Rom(2), Rom(3), Rom(31)),
+    "UNDO": Bank(Ram(61), Ram(62), Ram(63), Rom(33)),
 }
 
 print("\n;*******************************************************************************")

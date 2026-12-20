@@ -1932,7 +1932,7 @@ BANKED_SEG "UNDO_CODE", FINAL_BANK_UNDO
 	stxy check_current
 	jsr find_changed
 @line:	jsr seek_check_line
-	CALLMAIN src::getwide
+	CALLMAIN src::get
 	CALL FINAL_BANK_ERRLOG, __errlog_recheck_line
 	jsr next_changed
 	bcc @line
