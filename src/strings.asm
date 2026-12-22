@@ -7,6 +7,12 @@
 
 .define yes_no "(", $79, "/", $6e, ")"		; lowercase (y/n)
 
+.ifdef hard8x8
+.define FILENAME_FORMAT ESCAPE_SHORT_STR
+.else
+.define FILENAME_FORMAT ESCAPE_STRING
+.endif
+
 ;*******************************************************************************
 .RODATA
 
@@ -45,7 +51,11 @@ __str_breakpoints_title: .byte "breakpoints",0
 __str_question_marks: .byte "???",0
 
 .export __str_debug_brk_line
+.ifdef hard8x8
+__str_debug_brk_line: .byte "brk ", FILENAME_FORMAT, " l", ESCAPE_VALUE_DEC, 0
+.else
 __str_debug_brk_line: .byte "brk in ", ESCAPE_STRING, " line ",ESCAPE_VALUE_DEC,0
+.endif
 
 .export __str_debug_brk_addr
 __str_debug_brk_addr: .byte "brk @ ", ESCAPE_VALUE, "  ", ESCAPE_STRING,0
@@ -87,17 +97,27 @@ __str_vital_addr_clobber_detected: .byte "dangerous write detected ($", ESCAPE_V
 __str_saved: .byte "saved",0
 
 .export __str_saveall
+.ifdef hard8x8
+__str_saveall: .byte "save all files? ", yes_no, 0
+.else
 __str_saveall: .byte "save all buffers? ", yes_no, 0
+.endif
 
 .export __str_watch_triggered
 __str_watch_triggered:
+.ifdef hard8x8
+.byte "$", ESCAPE_VALUE, "=", ESCAPE_BYTE, " ", ESCAPE_STRING, " ", ESCAPE_STRING, 0
+.else
 .byte "watch @ $", ESCAPE_VALUE, "=$", ESCAPE_BYTE, " ", ESCAPE_STRING, " ", ESCAPE_STRING, 0
+.endif
 
 .export __str_done
 __str_done: .byte "done",0
 
 .export __str_edit_line_err
-__str_edit_line_err: .byte ESCAPE_STRING, " l", ESCAPE_VALUE_DEC,":", ESCAPE_STRING,0
+.export __str_edit_line_err_local
+__str_edit_line_err: .byte FILENAME_FORMAT, " "
+__str_edit_line_err_local: .byte "l", ESCAPE_VALUE_DEC,":", ESCAPE_STRING,0
 
 .export __str_file_open_failed
 __str_file_open_failed: .byte "open error $", ESCAPE_BYTE, 0
@@ -106,7 +126,7 @@ __str_file_open_failed: .byte "open error $", ESCAPE_BYTE, 0
 __str_newl: .byte $0d,0
 
 .export __str_no_file
-__str_no_file: .byte "no input file specified", 0
+__str_no_file: .byte "no input file", 0
 
 .export __str_deleting
 __str_deleting: .byte "deleting...",0
@@ -121,13 +141,21 @@ __str_saving: .byte "saving...",0
 __str_aborted: .byte "aborted",0
 
 .export __str_assembling
+.ifdef hard8x8
+__str_assembling: .byte "pass ",ESCAPE_CHAR,": asm ",FILENAME_FORMAT,0
+.else
 __str_assembling: .byte "  pass ",ESCAPE_CHAR,": assembling ",ESCAPE_STRING,0
+.endif
 
 .export __str_linking
 __str_linking: .byte "  linking...",0
 
 .export __str_linking_file
+.ifdef hard8x8
+__str_linking_file: .byte "pass ",ESCAPE_CHAR,": link ",FILENAME_FORMAT,0
+.else
 __str_linking_file: .byte "  pass ",ESCAPE_CHAR,": linking ",ESCAPE_STRING,0
+.endif
 
 .export __str_watches_title
 __str_watches_title: .byte "watches",0
@@ -205,7 +233,7 @@ __str_watches_changed_line:
 .export __str_breakpoints_line
 .export __str_breakpoints_line_noname
 .ifdef hard8x8
-__str_breakpoints_line: .byte "  ", ESCAPE_BYTE," ", ESCAPE_STRING, " l:", ESCAPE_VALUE_DEC, 0
+__str_breakpoints_line: .byte "  ", ESCAPE_BYTE," ", FILENAME_FORMAT, " l:", ESCAPE_VALUE_DEC, 0
 __str_breakpoints_line_noname: .byte "  ", ESCAPE_BYTE," ", " $", ESCAPE_VALUE,0
 .else
 __str_breakpoints_line: .byte "  ", ESCAPE_BYTE," ", ESCAPE_STRING, " l:", ESCAPE_VALUE_DEC, " [", ESCAPE_STRING, "] $", ESCAPE_VALUE,0

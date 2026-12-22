@@ -549,7 +549,9 @@ getline:
 
 ;*******************************************************************************
 ; RENDER ERROR
-; Renders the given error for display
+; Renders the given error for display.
+; If error is in current buffer, its filename is omitted.
+; the active buffer.
 ; IN:
 ;   - .A: index of the error to get
 ; OUT:
@@ -575,8 +577,16 @@ getline:
 	lda errlineshi,x
 	pha
 
+	; check if error belongs to the active buffer
+	jsr current_owners
+	ldx @err
+	jsr matches_owner
+	bne @other
+	ldxy #strings::edit_line_err_local
+	jmp @render
+
 	; get the filename and push it
-	lda errfileids,x
+@other:	lda errfileids,x
 	bpl @file
 	and #$7f
 	CALLMAIN src::filename	; also returns [NO NAME] for unnamed buffers
@@ -588,8 +598,9 @@ getline:
 	pha
 	txa
 	pha
-
 	ldxy #strings::edit_line_err
+
+@render:
 	RENDER_STR
 	rts
 .endproc

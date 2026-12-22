@@ -1319,8 +1319,15 @@ BANKED_SEG "LINKER_AUX", FINAL_BANK_LINKER_AUX
 	rts
 
 ;-------------------------------------------------------------------------------
+.ifdef hard8x8
+@source_text: .byte "",$00
+@output_text: .byte "new output disk",$00
+@drive_text:  .byte " #",$00
+@help_text:   .byte "ret=retry stop=cancel",$00
+.else
 @source_text: .byte "enter disk with ",$00
 @output_text: .byte "enter new output disk",$00
 @drive_text:  .byte " on #",$00
 @help_text:   .byte "return: retry   run/stop: cancel",$00
+.endif
 .endproc

@@ -1812,8 +1812,13 @@ __debug_step:
 ; so they must live in memory the MAIN bank can see
 .PUSHSEG
 .RODATA
+.ifdef hard8x8
+@load:	.byte "r",0
+@store:	.byte "w",0
+.else
 @load:	.byte "load",0
 @store:	.byte "store",0
+.endif
 .POPSEG
 .endproc
 

@@ -1069,6 +1069,11 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	bcs @ret
 
 	CALLMAIN ui::regs_contents
+.ifdef hard8x8
+	; break register contents line before the flags
+	lda #$00
+	sta mem::linebuffer2+16
+.endif
 
 	RENDER_STR
 	jsr mon::puts

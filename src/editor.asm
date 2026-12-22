@@ -6951,6 +6951,11 @@ report_error = alert::show
 ; Opens the directory viewer
 .proc dirview
 	jsr scr::savebuf
+
+	; re-highlight status row (clobbered by savebuf)
+	ldx status_row
+	jsr draw::hiline
+
 	jsr scr::blank
 	jsr dir::view
 	bcc :+

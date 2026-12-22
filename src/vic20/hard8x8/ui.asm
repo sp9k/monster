@@ -170,9 +170,9 @@ COLMEM_ADDR=$9400
 	bne :+
 	; if stopwatch is invalid, show ???
 	lda #'?'
+	sta @buff+36
 	sta @buff+37
 	sta @buff+38
-	sta @buff+39
 	bne @print
 
 :	ldx sim::stopwatch
@@ -182,7 +182,7 @@ COLMEM_ADDR=$9400
 
 	; set the last character of the stopwatch always
 	lda $100+7
-	sta @buff+32+7
+	sta @buff+31+7
 
 	; ignore leading zeroes
 	ldx #$00

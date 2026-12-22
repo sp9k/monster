@@ -16,6 +16,7 @@
 .import __str_done
 .import __str_dumping
 .import __str_edit_line_err
+.import __str_edit_line_err_local
 .import __str_errors
 .import __str_file_open_failed
 .import __str_illegal_detected
@@ -73,6 +74,7 @@
 	done                    = __str_done
 	dumping                 = __str_dumping
 	edit_line_err           = __str_edit_line_err
+	edit_line_err_local     = __str_edit_line_err_local
 	errors                  = __str_errors
 	illegal_detected        = __str_illegal_detected
 	file_open_failed        = __str_file_open_failed

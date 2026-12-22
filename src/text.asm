@@ -55,9 +55,10 @@ ESCAPE_VALUE_DEC = $fd
 ESCAPE_SPACING   = $fc
 ESCAPE_BYTE      = $fb
 ESCAPE_CHAR      = $fa
-ESCAPE_8x8UDG    = $f9
+ESCAPE_SHORT_STR = $f9
 ESCAPE_GOTO_COL  = $f8
 NUM_ESCAPE_CODES = 8
+SHORT_STR_LEN    = 8	; max chars rendered by ESCAPE_SHORT_STR
 
 STATUS_FORMAT_DEFAULT = 0	; display x, line/total lines
 STATUS_FORMAT_XY      = 1	; display x,y position of cursor
@@ -522,8 +523,14 @@ tempbuff:
 	jmp @appendch
 
 ;-------------------------------------------------------------------------------
+@esc_short_str:
+; substitute escape character with up to SHORT_STR_LEN chars of string
+	lda #SHORT_STR_LEN
+	skw
 @esc_string:
 ;substitute escape character with string from stack
+	lda #LINESIZE
+	sta @tmp
 	pla
 	sta @sub
 	pla
@@ -535,6 +542,8 @@ tempbuff:
 	beq @esc_string_done
 	jsr @appendch
 	iny
+	cpy @tmp
+	bcs @esc_string_done
 	cpx #LINESIZE
 	bcc @l1
 
@@ -556,7 +565,7 @@ tempbuff:
 	jmp @insert_spaces
 
 ;-------------------------------------------------------------------------------
-.define escape_vectors @esc_goto_col, $0000, @esc_ch, @esc_byte, @esc_spacing, @esc_value_dec, @esc_value, @esc_string
+.define escape_vectors @esc_goto_col, @esc_short_str, @esc_ch, @esc_byte, @esc_spacing, @esc_value_dec, @esc_value, @esc_string
 ; these live in DATA (not RODATA): print may run from a banked context on the
 ; cart build, where RODATA is unreadable
 .PUSHSEG
