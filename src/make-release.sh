@@ -23,15 +23,32 @@ if [ "${1:-all}" != c64 ]; then
         cp installer.prg ../bin/vic20/
     fi
 
-    for region in NTSC PAL; do
-        suffix=$(printf '%s' "$region" | tr 'A-Z' 'a-z')
-        make -B TARGET=vic20 REGION="$region" JIFFYDOS=0 cart
-        cp monster.bin "../bin/vic20/monster-$suffix.bin"
+    # soft4x8 is the default screen mode and keeps the unsuffixed names.
+    modes=soft4x8
+    if [ -d vic20/hard8x8 ]; then
+        modes="$modes hard8x8"
+    fi
 
-        # The fastloader sources are optional in a source checkout.
-        if [ -f vic20/jiffy-serial.asm ]; then
-            make -B TARGET=vic20 REGION="$region" JIFFYDOS=1 cart
-            cp monster.bin "../bin/vic20/monster-$suffix-fastload.bin"
+    for mode in $modes; do
+        if [ "$mode" = soft4x8 ]; then
+            tag=
+        else
+            tag="-$mode"
         fi
+
+        for region in NTSC PAL; do
+            suffix=$(printf '%s' "$region" | tr 'A-Z' 'a-z')
+            make -B TARGET=vic20 REGION="$region" SCREEN_MODE="$mode" \
+                JIFFYDOS=0 cart
+            cp monster.bin "../bin/vic20/monster$tag-$suffix.bin"
+
+            # The fastloader sources are optional in a source checkout.
+            if [ -f vic20/jiffy-serial.asm ]; then
+                make -B TARGET=vic20 REGION="$region" SCREEN_MODE="$mode" \
+                    JIFFYDOS=1 cart
+                cp monster.bin \
+                    "../bin/vic20/monster$tag-$suffix-fastload.bin"
+            fi
+        done
     done
 fi
