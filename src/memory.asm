@@ -57,7 +57,7 @@ __mem_coloron: .byte 0
 .endif
 
 .export __mem_rowcolors
-__mem_rowcolors: .res SCREEN_HEIGHT
+__mem_rowcolors: .res COLOR_ROWS
 ;.assert >(*) = >(__mem_rowcolors), error, "mem::rowcolors must not cross page boundary (used in stable IRQ)"
 
 .export __mem_rowcolors_idx

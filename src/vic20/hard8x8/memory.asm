@@ -14,6 +14,7 @@
 __mem_highlight_rows: .res SCREEN_HEIGHT
 
 ;*******************************************************************************
+.DATA
 .export __mem_blink_cell
 __mem_blink_cell:  .word 0	; screen-cell address of the blinking gutter cell
 .export __mem_blink_row

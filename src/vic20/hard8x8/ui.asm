@@ -21,6 +21,8 @@
 
 COLMEM_ADDR=$9400
 
+.import __screen_draw_msg
+
 .CODE
 
 ;*******************************************************************************
@@ -206,44 +208,39 @@ COLMEM_ADDR=$9400
 
 ;*******************************************************************************
 ; UPDATE STATUSLINE
-; Updates mem::statusline with new information (cursor pos, etc.)
-; SIDE-EFFECTS:
-;  - mem::statusline: contains the new status info
+; Updates mem::statusline with new information (cursor pos, etc.) and draws
+; the pending status message (mem::statusinfo) on the message row.
+; The status line is laid out as:
+;   MFK CC,LLLLL     #DD:*FILENAME
+; (M=mode, F=format flag, K=buffered key, C=column, L=line, D=device)
 .export __ui_update_statusline
 .proc __ui_update_statusline
 @filename=zp::text
-@tmp=zp::text
 @leftend=zp::text+2
-@columnstart=STATUS_COL+3
-@linestart=STATUS_COL+5
-@sizestart=STATUS_COL+13
+@len=zp::text+3
+@devtens=zp::text+4
+@devones=zp::text+5
 @modestart=STATUS_COL
 @fmtstart=STATUS_COL+1
+@columnstart=STATUS_COL+4
+@linestart=STATUS_COL+7
 	lda #' '
 	ldx #SCREEN_WIDTH
 @clr:	sta mem::statusline,x
 	dex
 	bpl @clr
 
+	; display the column (right aligned against the ',')
 	lda zp::curx
 	jsr util::todec8
-
-	; display the column
-	ldy #$00
 	cpx #'0'
 	beq :+
 	stx mem::statusline+@columnstart
-	iny
-:	sta mem::statusline+@columnstart,y
-
+:	sta mem::statusline+@columnstart+1
 	lda #','
-	sta mem::statusline+@columnstart+1,y
+	sta mem::statusline+@columnstart+2
 
 	; display current line
-	lda text::statusfmt
-	beq @fmt_default
-
-@fmt_default:
 	ldxy src::line
 	jsr util::todec
 	ldx #$00
@@ -253,38 +250,48 @@ COLMEM_ADDR=$9400
 	inx
 	bne @l0
 
-:	stx @tmp
+	; leave a space between the line number and the drive/filename
+:	txa
+	clc
+	adc #@linestart+1
+	sta @leftend
 
-@mode:	; add the editor mode
+	; add the editor mode
 	lda text::statusmode
 	sta mem::statusline+@modestart
 
 	lda fmt::enable
 	beq :+
-	lda #'f'+$20
-	skw
-:	lda #' '
+	lda #'f'
 	sta mem::statusline+@fmtstart
 
-	ldy #$00
-@copyinfo:
-	lda mem::statusinfo,y
-	beq @copy_filename
-	sta mem::statusline+@linestart+2,x
-	iny
-	inx
-	cpx #38
-	bcc @copyinfo
-
-@copy_filename:
-	; filename
+:	; get filename and the device number
 	lda src::activebuff
 	jsr src::filename
 	stxy @filename
 	jsr str::len
-	tay
-	beq @drive
+	sta @len
+	lda zp::device
+	jsr util::todec8
+	stx @devtens
+	sta @devones
+
+	; get room left for the filename: width - left_part - strlen("#D:*")
+	lda #SCREEN_WIDTH-4
+	sec
+	sbc @leftend
+	cpx #'0'
+	beq :+
+	sbc #$01		; 2-digit device takes 1 more column
+:	cmp @len
+	bcs @copy_filename
+	sta @len		; clip filename to the room left
+
+@copy_filename:
+	; filename (right aligned)
 	ldx #SCREEN_WIDTH-1
+	ldy @len
+	beq @dirty
 	dey
 :	lda (@filename),y
 	sta mem::statusline,x
@@ -293,28 +300,30 @@ COLMEM_ADDR=$9400
 	bpl :-
 
 ; display a '*' if the file is dirty
+@dirty:	stx @leftend
 	jsr src::isdirty
 	beq @drive
 	lda #'*'
+	ldx @leftend
 	sta mem::statusline,x
 
-; display the drive name followed by a colon to the left of the filename
-@drive:	lda #':'
+; display drive number followed by a colon to the left of the filename
+@drive:	ldx @leftend
+	lda #':'
 	sta mem::statusline-1,x
-
-	stx @tmp
-	lda zp::device
-	jsr util::todec8
-	ldy @tmp
-	sta mem::statusline-2,y
-	cpx #'0'
+	lda @devones
+	sta mem::statusline-2,x
+	lda @devtens
+	cmp #'0'
 	beq :+
-	txa
-	dey
-	sta mem::statusline-2,y
+	sta mem::statusline-3,x
+	dex
 :	lda #'#'
-	sta mem::statusline-3,y
-@done:	rts
+	sta mem::statusline-3,x
+
+	; show the status message on its own row
+	ldxy #mem::statusinfo
+	jmp __screen_draw_msg
 .endproc
 
 ;*******************************************************************************

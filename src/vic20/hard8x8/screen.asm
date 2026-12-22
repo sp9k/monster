@@ -66,15 +66,38 @@ HL_MARKER       = $3e		; '>' current-line indicator glyph
 
 	lda #PHYS_COLS		; $17: bit 7 clear + 23 columns
 	sta $9002
+	lda #SCREEN_HEIGHT<<1
+	sta $9003
 	lda #$03		; horizontal pos
 	sta $9000
 
 	lda prefs::normal_color
 	sta $900f
 
+	; clear message row
+	ldxy #nomsg
+	CALL FINAL_BANK_VSCREEN, draw_msg
+
 	jmp __screen_draw_gutter
 .endproc
 .popseg
+
+; message data (in the "DATA" segment so VSCREEN bank can access)
+.pushseg
+.DATA
+nomsg:	.byte 0
+.popseg
+
+;*******************************************************************************
+; DRAW MSG
+; Draws the given message on the message row
+; This row is only displayed while the message is not empty.
+; IN:
+;  - .XY: 0-terminated message to draw
+.export __screen_draw_msg
+.proc __screen_draw_msg
+	JUMP FINAL_BANK_VSCREEN, draw_msg
+.endproc
 
 .CODE
 ;*******************************************************************************
@@ -817,8 +840,9 @@ __text_puts:
 ;   - .A: the ASCII code to convert
 ; OUT:
 ;   - .A: the screen code that corresponds to the given char
+; asc2scr lives in DATA (RAMIO) so banked code (draw_msg) can call it too
 .pushseg
-.RODATA
+.DATA
 .proc asc2scr
 @savex=zp::text+7
 	stx @savex
@@ -838,8 +862,6 @@ __text_puts:
 
 	ldx @savex
 @done:	rts
-.PUSHSEG
-.RODATA
 ;|  Code   | Conversion Offset |
 ;|-----------------------------|
 ;| $00-$1F | $80               |
@@ -855,8 +877,6 @@ __text_puts:
 .byte $20,$5b,$60,$80,$a0,$c0,$e0,$ff
 @offset:
 .byte $80,$00,$c0,$a0,$40,$c0,$80,$80
-.POPSEG
-
 .endproc
 .popseg
 
@@ -889,7 +909,8 @@ __text_puts:
 	SCREEN_ADDR+PHYS_COLS*19+CONTENT_COL, \
 	SCREEN_ADDR+PHYS_COLS*20+CONTENT_COL, \
 	SCREEN_ADDR+PHYS_COLS*21+CONTENT_COL, \
-	SCREEN_ADDR+PHYS_COLS*22+CONTENT_COL
+	SCREEN_ADDR+PHYS_COLS*22+CONTENT_COL, \
+	SCREEN_ADDR+PHYS_COLS*MSG_ROW+CONTENT_COL
 .linecont -
 
 .export __screen_rowslo
@@ -897,6 +918,67 @@ __text_puts:
 __screen_rowslo: .lobytes rows
 __screen_rowshi: .hibytes rows
 
+
+;*******************************************************************************
+; DRAW MSG (VSCREEN bank)
+; Draws the given message on the message row
+; This row is only displayed while the message is not empty.
+; IN:
+;  - .XY: 0-terminated message to draw
+.pushseg
+.segment "VSCREEN"
+.proc draw_msg
+@src=zp::text
+@msg=SCREEN_ADDR+(PHYS_COLS*MSG_ROW)+CONTENT_COL
+	stxy @src
+
+	; highlight the message row
+	lda prefs::palette+COLOR_RVS
+	sta mem::rowcolors+MSG_ROW
+
+	; invert gutter cell to negate the "reverse" highlight
+	lda #BRK_NONE^$80
+	sta @msg-CONTENT_COL
+	lda prefs::normal_color
+	and #$07
+	sta @msg-CONTENT_COL+COLMEM_OFFSET
+
+	; check if there is a message to display
+	ldy #$00
+	ldx #SCREEN_HEIGHT<<1
+	lda (@src),y
+	beq :+				; no message -> continue
+	ldx #(SCREEN_HEIGHT+1)<<1	; +1 row for message
+
+	; check if screen is blanked (0 rows) and skip if it is
+:	lda $9003
+	and #$7e
+	beq @l0
+	stx $9003
+
+	; draw the message
+@l0:	lda (@src),y
+	beq @pad
+	jsr asc2scr
+	sta @msg,y
+	lda prefs::text_color
+	sta @msg+COLMEM_OFFSET,y
+	iny
+	cpy #NUM_COLS
+	bcc @l0
+	rts
+
+	; fill rest of the row with spaces
+@pad:	lda #' '
+	sta @msg,y
+	lda prefs::text_color
+	sta @msg+COLMEM_OFFSET,y
+	iny
+	cpy #NUM_COLS
+	bcc @pad
+	rts
+.endproc
+.popseg
 
 ;*******************************************************************************
 ; SCROLL ROW ADDRESSES

@@ -1,4 +1,5 @@
 SCREEN_HEIGHT = 24
+COLOR_ROWS = SCREEN_HEIGHT	; rows the raster IRQ sets the color of
 .define SCREEN_WIDTH 40
 
 ERROR_ROW = 21
