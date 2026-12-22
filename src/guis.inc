@@ -21,3 +21,9 @@ GUI_RET_CLOSE  = 3	; close the active window (focus moves to the window
 			; below it, or to the editor if it was the last one)
 GUI_RET_CLOSEALL = 4	; close every window and return focus to the editor
 GUI_RET_CYCLE_DOWN = 5	; cycle down through the window titles
+
+;*******************************************************************************
+; pseudo key passed to LIST key handlers (with .X: the selected item's index)
+; whenever the window waits for a key (even if the list is empty).
+; Handlers return .C clear for it
+GUI_KEY_SELECT = $00

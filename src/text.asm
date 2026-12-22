@@ -953,10 +953,10 @@ LAST_TAB_COL=TAB_WIDTH*(tabs_end-tabs)
 	sta mem::statusinfo,y
 	beq @done
 	iny
-	cpy #20-1
+	cpy #STATUSINFO_LEN-1
 	bne :-
 	lda #$00
-	sta mem::statusinfo+20-1	; truncate and terminate long messages
+	sta mem::statusinfo+STATUSINFO_LEN-1	; truncate and terminate long messages
 
 @done:	; restore return address
 	lda @ret

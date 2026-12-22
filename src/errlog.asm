@@ -35,6 +35,7 @@
 .include "string.inc"
 .include "strings.inc"
 .include "text.inc"
+.include "ui.inc"
 .include "zeropage.inc"
 
 ; jump history shares this annotation bank
@@ -382,6 +383,8 @@ getline:
 ; KEYHANDLER
 ; callback to handle keypress
 .proc keyhandler
+	cmp #GUI_KEY_SELECT
+	beq @select
 	cmp #K_DEL
 	beq @dismiss
 	cmp #K_DISMISS_ERR
@@ -417,6 +420,21 @@ getline:
 	lda #GUI_RET_QUIT
 	sec			; flag to exit menu
 	rts
+
+@select:
+	; show the selected error message on the status/message row
+	cpx numerrs
+	bcs @ret		; empty list -> nothing selected
+
+	lda errcodes,x
+	CALLMAIN err::get
+	CALLMAIN text::info
+	CALLMAIN ui::update_statusline
+	lda edit::status_row
+	CALLMAIN text::status
+	clc			; flag to stay in menu
+	rts
+
 @dismiss:
 	cpx numerrs
 	bcs @ret

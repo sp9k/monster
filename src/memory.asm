@@ -41,7 +41,7 @@ __statusline = __mem_spare+80
 .pushseg
 .segment "VIEW_SHARED"
 .export __statusinfo
-__statusinfo: .res 20
+__statusinfo: .res STATUSINFO_LEN
 .popseg
 
 .export __mem_drive_err

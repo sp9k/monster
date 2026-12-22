@@ -827,7 +827,11 @@ __gui_refresh:
 ; OUT:
 ;   - .A: the GUI_RET_x code to return to the manager
 .proc list_enter
-@loop:	jsr key::waitui
+@loop:	; tell the handler which item is selected
+	lda #GUI_KEY_SELECT
+	jsr @keycallback
+
+	jsr key::waitui
 	pha
 
 	; unhighlight the selection in case we move

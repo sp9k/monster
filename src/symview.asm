@@ -80,6 +80,9 @@ redraw_footer  = mem::spareend-SCREEN_WIDTH
 .DATA
 sym_value:    .byte "$", ESCAPE_VALUE, 0
 sym_location: .byte ESCAPE_STRING, ":", ESCAPE_VALUE_DEC, 0
+.ifdef hard8x8
+sym_location_short: .byte ESCAPE_SHORT_STR, ":", ESCAPE_VALUE_DEC, 0
+.endif
 sym_id:       .byte "id: ", ESCAPE_VALUE_DEC, 0
 
 ; Persistent across item lookups and banked drawing calls.
@@ -281,6 +284,20 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 ; OUT:
 ;   - .XY: pointer to the formatted location or the missing-location message
 .proc render_location
+	ldxy #sym_location
+	; fall through to render_location_fmt
+.endproc
+
+;*******************************************************************************
+; RENDER LOCATION FMT
+; Renders the current symbol's definition with the given format string, or
+; "missing location" when no definition is available.
+; IN:
+;   - .XY:            format string (takes filename then line #)
+;   - filename, line: the current symbol's definition location
+; OUT:
+;   - .XY: pointer to the formatted location or the missing-location message
+.proc render_location_fmt
 	lda filename
 	ora filename+1
 	bne @file
@@ -299,7 +316,6 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	lda filename
 	pha
 
-	ldxy #sym_location
 	RENDER_STR
 	rts
 .endproc
@@ -446,6 +462,18 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 	lda view_page
 	beq @value
 
+.ifdef hard8x8
+	; location (short filename) followed by the name
+	ldxy #sym_location_short
+	jsr render_location_fmt
+	jsr write_field
+
+	ldxy #space_msg
+	jsr write_field
+
+	ldxy #name
+	jmp @last
+.else
 	ldxy #name
 	jsr write_field
 
@@ -454,6 +482,7 @@ DETAIL_PROMPT_COL = ALERT_TEXT_COL+DETAIL_PROMPT_PAD
 
 	jsr render_location
 	jmp @last
+.endif
 
 @value: jsr render_value
 	jsr write_field

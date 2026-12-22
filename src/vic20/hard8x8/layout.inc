@@ -8,6 +8,7 @@ PHYS_COLS   = SCREEN_WIDTH + 1		; 23 = gutter + 22 content columns
 
 ERROR_ROW = 20
 STATUS_ROW = 22
+STATUSINFO_LEN = 23	; size of mem::statusinfo: full 22-col message
 STATUS_COL = 0
 
 MSG_ROW    = SCREEN_HEIGHT

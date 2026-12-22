@@ -4,6 +4,7 @@ COLOR_ROWS = SCREEN_HEIGHT	; rows the raster IRQ sets the color of
 
 ERROR_ROW = 21
 STATUS_ROW = 23
+STATUSINFO_LEN = 20	; size of mem::statusinfo (incl. terminator)
 
 EDITOR_ROW_START = 0
 EDITOR_HEIGHT = STATUS_ROW - EDITOR_ROW_START - 1
