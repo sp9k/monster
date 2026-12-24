@@ -9,6 +9,20 @@ STATUSINFO_LEN = 20	; size of mem::statusinfo (incl. terminator)
 EDITOR_ROW_START = 0
 EDITOR_HEIGHT = STATUS_ROW - EDITOR_ROW_START - 1
 
+;*******************************************************************************
+; UDG EDITOR CANVAS
+; geometry of the bitmap the UDG editor draws its canvas into
+UDG_BITMAP     = $1100		; address of bitmap column 0 (BITMAP_ADDR)
+UDG_COL_STRIDE = $c0		; bytes per 8-pixel wide bitmap column
+UDG_CANVAS_X   = 8*8		; canvas start column (in pixels)
+UDG_CANVAS_Y   = 64		; canvas start row (in pixels)
+
+; color cells (8x16) covering the canvas and its border
+UDG_MC_STRIDE = (160+8)/8	; color RAM bytes per row
+UDG_MC_ADDR   = $9400+((UDG_CANVAS_Y-1)/16)*UDG_MC_STRIDE+(UDG_CANVAS_X/8)-1
+UDG_MC_ROWS   = 4
+UDG_MC_COLS   = 7
+
 DRAW_DRIVE_ERR = 1
 DRIVE_ERR_COL  = 14
 KEYBUFFER_COL  = 14

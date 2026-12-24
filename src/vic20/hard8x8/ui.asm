@@ -240,9 +240,13 @@ COLMEM_ADDR=$9400
 	lda #','
 	sta mem::statusline+@columnstart+2
 
-	; display current line
+	; display current line (or cursor row if statusfmt is set)
 	ldxy src::line
-	jsr util::todec
+	lda text::statusfmt
+	beq :+
+	ldx zp::cury
+	ldy #$00
+:	jsr util::todec
 	ldx #$00
 @l0:	lda mem::spare,x
 	beq :+

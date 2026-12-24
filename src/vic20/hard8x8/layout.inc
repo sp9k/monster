@@ -18,6 +18,28 @@ COLOR_ROWS = PHYS_ROWS		; rows the raster IRQ sets the color of
 EDITOR_ROW_START = 0
 EDITOR_HEIGHT = STATUS_ROW - EDITOR_ROW_START - 1
 
+;*******************************************************************************
+; UDG EDITOR
+; Constants for the UDG editor bitmap configuration
+UDG_CHARSET    = $1000		; RAM character set (2K) used by the UDG editor
+UDG_ROW        = 7		; screen row of the canvas block
+UDG_COL        = 7		; content column of the canvas block
+UDG_CELLS_W    = 6		; canvas block width (in cells)
+UDG_CELLS_H    = 6		; canvas block height (in cells)
+UDG_CELLS      = UDG_CELLS_W*UDG_CELLS_H
+UDG_FIRST_CHAR = $100-UDG_CELLS	; character of the block's top-left cell
+
+UDG_BITMAP     = UDG_CHARSET+UDG_FIRST_CHAR*8	; address of block column 0
+UDG_COL_STRIDE = UDG_CELLS_H*8	; bytes per 8-pixel wide block column
+UDG_CANVAS_X   = 8		; canvas start column (in pixels)
+UDG_CANVAS_Y   = 8		; canvas start row (in pixels)
+
+; color cells (8x8) covering the canvas block
+UDG_MC_STRIDE = PHYS_COLS	; color RAM bytes per row
+UDG_MC_ADDR   = $9400+UDG_ROW*PHYS_COLS+CONTENT_COL+UDG_COL
+UDG_MC_ROWS   = UDG_CELLS_H
+UDG_MC_COLS   = UDG_CELLS_W
+
 DRAW_DRIVE_ERR = 1
 DRIVE_ERR_COL  = 14
 KEYBUFFER_COL  = 2

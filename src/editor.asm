@@ -5992,39 +5992,32 @@ FIND_FWD      = $01	; search forward
 FIND_NEXTLINE = $80	; search forward on the line AFTER the current one
 
 ;*******************************************************************************
-; NEXT BANNER
-; Navigates to the next comment banner (";;;")
-.proc next_banner
-	jsr set_banner_search
-	lda #FIND_FWD|FIND_NEXTLINE	; don't match the line we're already on
-	jmp find
-.endproc
-
-;*******************************************************************************
 ; PREV BANNER
 ; Navigates to the previous comment banner (";;;")
 .proc prev_banner
-	jsr set_banner_search
-	jsr find_prev
+	lda #FIND_BWD
+
+	skw
+	; fall through to NEXT BANNER (skip next_banner's flags)
+.endproc
+
+;*******************************************************************************
+; NEXT BANNER
+; Navigates to the next comment banner (";;;")
+.proc next_banner
+	lda #FIND_FWD|FIND_NEXTLINE	; don't match the line we're already on
+
+	; search for banner and move to start of its line
+	ldxy #banner_marker
+	jsr find
 	bcs :+
 	jmp home
 :	rts
 .endproc
 
-;*******************************************************************************
-; SET BANNER SEARCH
-; Loads the find buffer with the comment banner marker (";;;")
 .pushseg
 .CODE
-.proc set_banner_search
-	lda #';'
-	sta mem::findbuff
-	sta mem::findbuff+1
-	sta mem::findbuff+2
-	lda #$00
-	sta mem::findbuff+3
-	rts
-.endproc
+banner_marker: .byte ";;;",0
 .popseg
 
 ;*******************************************************************************
@@ -6079,6 +6072,8 @@ FIND_NEXTLINE = $80	; search forward on the line AFTER the current one
 .proc find_prev
 	lda #FIND_BWD	; flag search BACKWARD
 
+	; search for the last FIND command's text
+	ldxy #mem::findbuff
 	; fall through to FIND
 .endproc
 
@@ -6100,9 +6095,8 @@ FIND_NEXTLINE = $80	; search forward on the line AFTER the current one
 @forward=re
 @searchbuff=$120	; buffer of bytes to search
 	sta @forward
-
-	ldxy #mem::findbuff
 	stxy @string
+
 	jsr str::len
 	sta @len
 	bne :+
