@@ -16,6 +16,8 @@
 - [x] Save/restore raster position while debugging
 
 ### TODO V1
+- [x] Drive mode in monitor
+- [x] Add "quote" editor mode to allow entry of shadowed symbols (e.g. C= + l)
 - [x] Autocomplete symbols
 - [x] Ultimem: allow labels, objects, debug info, source buffers to occupy N banks
 - [x] fix linking/object code generation for C64

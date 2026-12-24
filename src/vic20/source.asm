@@ -6,6 +6,7 @@
 .include "../edit.inc"
 .include "../errlog.inc"
 .include "../errors.inc"
+.include "../layout.inc"
 .include "../macros.inc"
 .include "../ram.inc"
 .include "../zeropage.inc"
@@ -100,10 +101,9 @@ seglen: .word 0
 	beq :+
 	cmp #$09
 	beq :+
-	cmp #$20
-	jcc @done
-	cmp #$80
-	jcs @done	; not displayable
+	jsr is_displayable
+	bcc :+
+	RETURN_OK	; not displayable, don't insert
 
 :	pha		; save char to insert
 
@@ -139,6 +139,29 @@ seglen: .word 0
 	inc zp::srcx
 	incw cursorzp
 @done:	RETURN_OK
+.endproc
+
+;*******************************************************************************
+; IS DISPLAYABLE
+; Checks if the given char is printable ASCII or a displayable graphics char
+; IN:
+;  - .A: the character to check
+; OUT:
+;  - .C: set if the character is not displayable
+.proc is_displayable
+	cmp #$20
+	bcc @no
+	cmp #$80
+	bcc @yes
+
+	; above ASCII range, only graphics chars are displayable
+	cmp #QUOTE_GFX_START
+	bcc @no
+	cmp #QUOTE_GFX_END
+	rts
+
+@no:	sec
+@yes:	rts
 .endproc
 
 ;*******************************************************************************
@@ -719,9 +742,7 @@ seglen: .word 0
 
 :	cmp #$09
 	beq @store
-	cmp #$20
-	bcc @ignored
-	cmp #$80
+	jsr is_displayable
 	bcs @ignored		; not displayable, don't insert
 
 @store:	; make sure there is room for the character

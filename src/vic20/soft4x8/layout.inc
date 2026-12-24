@@ -9,6 +9,14 @@ STATUSINFO_LEN = 20	; size of mem::statusinfo (incl. terminator)
 EDITOR_ROW_START = 0
 EDITOR_HEIGHT = STATUS_ROW - EDITOR_ROW_START - 1
 
+; set to insert graphics keys raw (not as commands) inside open quotes
+RAW_QUOTES      = 0
+
+; PETSCII graphics keys (start, end exclusive) inserted raw inside quotes
+; (none: the 4x8 font has no graphics glyphs)
+QUOTE_GFX_START = $00
+QUOTE_GFX_END   = $00
+
 ;*******************************************************************************
 ; UDG EDITOR CANVAS
 ; geometry of the bitmap the UDG editor draws its canvas into

@@ -4985,7 +4985,14 @@ clear_message = text::clrinfo
 ;*******************************************************************************
 ; ONKEY
 ; Handles a keypress from the user in INSERT mode
+; IN:
+;  - .A: the key that was pressed
 .proc onkey
+	.if ::RAW_QUOTES
+	jsr is_quoted_gfx
+	bcc insert		; graphics key inside quotes -> insert raw
+	.endif
+
 	cmp #K_COMPLETE
 	bne :+
 	JUMP COMPLETION_BANK, __completion_open
@@ -5020,9 +5027,16 @@ clear_message = text::clrinfo
 	jmp @done
 
 :	jsr key::isprinting
+	.if ::RAW_QUOTES
+	bcc :+
+	jsr is_quoted_gfx
 	bcs @done		; non-printing
+	bcc @write		; graphics char inside quotes (branch always)
+	.else
+	bcs @done		; non-printing
+	.endif
 
-	cmp #' '
+:	cmp #' '
 	bne @write
 	lda autoindent
 	beq @space
@@ -5052,6 +5066,66 @@ clear_message = text::clrinfo
 	tax
 	rts
 .endproc
+
+.if RAW_QUOTES
+;*******************************************************************************
+; IS QUOTED GFX
+; Checks if the character to input is a "graphic" character and if a single or
+; double quote is active at the cursor location. If it is, the character, which
+; otherwise would be interpreted as a command, will be allowed to be entered
+; raw (e.g. C= + d).
+; IN:
+;  - .A: the key to check
+; OUT:
+;  - .A: the key (preserved)
+;  - .C: clear if the key is a graphics char inside an open quote
+.proc is_quoted_gfx
+@quote=r3
+@stop=r4
+	cmp #QUOTE_GFX_START
+	bcc @no
+	cmp #QUOTE_GFX_END
+	bcs @no
+
+	pha
+	jsr text::char_index
+	sty @stop
+
+	; scan up to cursor, tracking which quote (if any) is open
+	lda #$00
+	sta @quote
+	ldy #$ff
+@l0:	iny
+	cpy @stop
+	beq @done
+	lda mem::linebuffer,y
+	ldx @quote
+	bne @inq
+
+	; outside quotes: open on ' or "
+	cmp #'"'
+	beq @open
+	cmp #$27		; '
+	bne @l0
+@open:	sta @quote
+	bcs @l0			; branch always (.C set by matching CMP)
+
+	; inside quotes: close on matching quote
+@inq:	cmp @quote
+	bne @l0
+	lda #$00
+	sta @quote
+	beq @l0			; branch always
+
+@done:	pla
+	ldx @quote
+	beq @no
+	RETURN_OK
+@no:	sec
+	rts
+.endproc
+.endif
+
 
 ;*******************************************************************************
 ; EDIT FAILED

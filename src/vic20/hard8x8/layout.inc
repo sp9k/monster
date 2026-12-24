@@ -18,6 +18,13 @@ COLOR_ROWS = PHYS_ROWS		; rows the raster IRQ sets the color of
 EDITOR_ROW_START = 0
 EDITOR_HEIGHT = STATUS_ROW - EDITOR_ROW_START - 1
 
+; set to insert graphics keys raw (not as commands) inside open quotes
+RAW_QUOTES      = 1
+
+; PETSCII graphics keys (start, end exclusive) inserted raw inside quotes
+QUOTE_GFX_START = $a0
+QUOTE_GFX_END   = $e0
+
 ;*******************************************************************************
 ; UDG EDITOR
 ; Constants for the UDG editor bitmap configuration

@@ -1369,6 +1369,10 @@ rowshi:
 	txa
 	jsr rvs_row
 
+	; redraw gutter cell for the row's new (non-reversed) raster mode
+	ldx hlrow
+	CALLMAIN scr::draw_gutter_row
+
 @next:	ldx hlrow
 	dex
 	bpl @l0

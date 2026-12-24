@@ -10,6 +10,14 @@ STATUS_COL = 0
 EDITOR_ROW_START = 0
 EDITOR_HEIGHT = STATUS_ROW - EDITOR_ROW_START - 1
 
+; set to insert graphics keys raw (not as commands) inside open quotes
+RAW_QUOTES      = 0
+
+; PETSCII graphics keys (start, end exclusive) inserted raw inside quotes
+; (none)
+QUOTE_GFX_START = $00
+QUOTE_GFX_END   = $00
+
 DRAW_DRIVE_ERR = 1
 DRIVE_ERR_COL  = 14
 KEYBUFFER_COL  = 14

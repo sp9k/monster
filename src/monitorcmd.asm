@@ -144,6 +144,11 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	ldy #$00
 	ldx #$00
 
+	; '@' sends the rest of the line to the drive's command channel
+	lda (zp::line),y
+	cmp #'@'
+	jeq dos
+
 	; eat whitespace to get to the command
 @l0:	lda (zp::line),y
 	beq @cmdfound
@@ -678,6 +683,56 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 .endproc
 
 ;*******************************************************************************
+; DOS
+; @ [command]
+; Sends the command (if given) to the drive's command channel and prints the
+; drive's status, wrapped to the width of the monitor
+; IN:
+;   - zp::line: the '@' that begins the command
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc dos
+@pos=zp::debuggertmp
+@end=zp::debuggertmp+1
+	incw zp::line		; skip '@'
+	jsr eat_whitespace
+	jsr mon::begin_io
+	ldxy zp::line
+	CALL FINAL_BANK_DRIVEMEM, drivemem::dos
+	bcs @ret
+
+	ldx #$00
+@row:	stx @pos
+
+	; find the end of the row (end of status or LINESIZE characters)
+	ldy #LINESIZE
+:	lda mem::linebuffer,x
+	beq @last
+	inx
+	dey
+	bne :-
+	lda mem::linebuffer,x
+	beq @last
+
+	; terminate the row, print it, and restore the character after it
+	stx @end
+	pha
+	lda #$00
+	sta mem::linebuffer,x
+	jsr @last
+	ldx @end
+	pla
+	sta mem::linebuffer,x
+	bcc @row
+@ret:	rts
+
+@last:	ldx @pos
+	ldy #>mem::linebuffer	; line buffer is page-aligned
+	jmp mon::puts
+.endproc
+
+;*******************************************************************************
 ; PRINT WORD
 ; Prints the given 16 bit value to the console in hex
 ; IN:
@@ -869,10 +924,20 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ;*******************************************************************************
 ; GOTO
 ; Sets the program counter to the given value (or the current PC if none is
-; given)
+; given) and runs the program.  In drive mode, executes the code at the
+; given (required) address in the drive with M-E
 ; Example:
 ;  `g $1234`
+; IN:
+;   - zp::line: the address expression (optional unless in drive mode)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
 .proc goto
+	lda memory_mode
+	cmp #MON_MODE_DRIVE
+	beq @drive
+
 	lda (zp::line),y
 	beq :+				; if no argument given, skip setting PC
 
@@ -883,6 +948,17 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 :	CALLMAIN run::go
 
 @done:	rts
+
+@drive:	; execute code in the drive at the required address
+	lda (zp::line),y
+	beq @noaddr
+	jsr eval
+	bcs @done
+	jsr mon::begin_io
+	JUMP FINAL_BANK_DRIVEMEM, drivemem::exec
+
+@noaddr:
+	RETURN_ERR ERR_INVALID_COMMAND
 .endproc
 
 ;*******************************************************************************
@@ -2617,15 +2693,48 @@ MAX_RESULT_BYTES = $02
 
 ;*******************************************************************************
 ; ENTER DRIVE
-; Selects the disk drive's memory as the address space
+; Selects the disk drive's memory as the address space.  If a device number
+; is given, that drive is accessed.  Otherwise the selected device is used
 ; IN:
-;   - zp::line: the command's arguments (must be empty)
+;   - zp::line: the command's arguments (optional device number)
 ; OUT:
 ;   - .A: error code on failure
-;   - .C: set if arguments were given
+;   - .C: set if the argument is invalid
 .proc enter_drive
+MIN_DRIVE = 8
+MAX_DRIVE = 30
+	; no argument: access whatever device is selected (zp::device)
+	ldy #$00
+	lda (zp::line),y
+	beq @set
+
+	; evaluate the device number and make sure it's in range
+	jsr eval
+	bcs @ret
+	cpy #$00
+	bne @range
+	cpx #MIN_DRIVE
+	bcc @range
+	cpx #MAX_DRIVE+1
+	bcs @range
+
+	; make sure nothing follows the device number
+	txa
+	pha
+	jsr eat_whitespace
+	pla
+	tax
+	lda (zp::line),y
+	bne @bad
+	txa
+
+@set:	sta drivemem::device
 	lda #MON_MODE_DRIVE
 	jmp set_mode
+
+@range:	RETURN_ERR ERR_BRANCH_OUT_OF_RANGE
+@bad:	RETURN_ERR ERR_INVALID_COMMAND
+@ret:	rts
 .endproc
 
 ;*******************************************************************************

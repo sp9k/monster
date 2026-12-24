@@ -75,7 +75,15 @@ regardless of mode.
 DRIVE mode redirects commands to/from the drive instead of the simulated memory.
 When activated, a floppy disk indicator is shown for the prompt.
 The 1541, 1570/1571, and 1581 drives are supported by this mode.
-The target drive accessed in this mode is the one currnetly selected.
+
+**Syntax:** `drive [device]`
+
+With no argument, the target drive is the one currently selected (and it
+follows that selection if it changes later).  To access a different drive,
+give its device number (8-30).  The number is an expression, so bare numbers
+are decimal: `drive 9` and `drive $09` both select device 9.  An invalid
+device number reports `range error` and leaves the mode unchanged.  Every
+command in drive mode, including assembling with `a`, uses the chosen device.
 
 ```
 $drive
@@ -84,6 +92,16 @@ Da $0600 "drivecode.s"
 Dd $0600 $0606
 Dvirtual
 $
+```
+
+In drive mode, `g <address>` runs the code at that address in the drive (via
+the DOS `M-E` command) instead of the simulated program.  The address is
+required.  The monitor returns to the prompt once the command is sent; the
+code continues to run in the drive.
+
+```
+Da $0500 "drivecode.s"
+Dg $0500
 ```
 
 Note that commands that read/write a large amount of data may take some time as each
@@ -128,6 +146,7 @@ immediately. They may clobber active program state you are debugging.
 | COMMAND   | NAME                        | DESCRIPTION                                          |
 |-----------|-----------------------------|------------------------------------------------------|
 | `?`       | `EVAL`                      | evaluates the following expression and prints result |
+| `@`       | `DOS COMMAND`               | sends a DOS command and prints the drive's status    |
 | `a`       | `ASSEMBLE`                  | assembles an instruction into memory                 |
 | `b`       | `LIST BREAKPOINTS`          | lists the active breakpoints                         |
 | `ba`      | `ADD BREAKPOINT AT ADDRESS` | adds a breakpoint at an address                      |
@@ -137,7 +156,7 @@ immediately. They may clobber active program state you are debugging.
 | `c`       | `COMPARE`                   | compares two blocks of memory                        |
 | `clear`   | `CLEAR`                     | clears the monitor display                           |
 | `d`       | `DISASSEMBLE`               | disassembles a range of memory                       |
-| `drive`   | `DRIVE MODE`                | selects the disk drive's memory                      |
+| `drive`   | `DRIVE MODE`                | selects a disk drive's memory (optional device #)    |
 | `dump`    | `DUMP MEMORY`               | renders memory as assembleable `.db` directives      |
 | `ex`      | `EXTENDED MODE`             | selects the linked image's memory                    |
 | `f`       | `FILL MEMORY`               | fills a memory range with one or more values         |
@@ -191,6 +210,27 @@ $? $ffff+1
 $010000
 $? $10000*3+$20
 $030020
+```
+````
+
+#### DOS command
+
+**Syntax:** `@[command]`
+
+**Behavior:** Sends `command` (if given) to the drive's command channel and
+prints the drive's status.  With no command, only the status is read.  The
+drive is the one that drive mode uses (see `drive`), and the command works in
+every mode.  Commands are sent as typed, up to 40 characters; spaces after the
+`@` are skipped.
+
+````{example}
+```text
+$@
+00, OK,00,00
+$@ui
+73,CBM DOS V2.6 1541,00,00
+$@i0
+00, OK,00,00
 ```
 ````
 
@@ -462,7 +502,8 @@ SPRITES.S
 **Syntax:** `g [address]`
 
 **Behavior:** Continues execution without tracing. If an address is supplied, it becomes the
-new program counter before execution begins.
+new program counter before execution begins.  In drive mode the address is
+required and the code runs in the drive instead (see [Drive Mode](#drive-mode)).
 
 ````{example}
 ```text

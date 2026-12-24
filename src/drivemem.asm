@@ -8,9 +8,11 @@
 ; disabled (see scr::blank) before calling any procedure that uses the bus.
 ;*******************************************************************************
 
+.include "config.inc"
 .include "errors.inc"
 .include "kernal.inc"
 .include "macros.inc"
+.include "memory.inc"
 .include "ram.inc"
 .include "zeropage.inc"
 
@@ -25,16 +27,21 @@ CMD_BUFFER  = $0200		; address of command buffer in drive's RAM
 
 FIRST_SERIAL = $04		; lowest device number on the serial bus
 
+MAX_DOS_CMD = 40		; longest command that fits the drive's buffer
+MAX_STATUS  = MAX_LINE_LEN	; longest status line kept
+
 .segment "DRIVE_VARS"
 ;*******************************************************************************
 ; COMMAND
 ; Buffer for the DOS command: "M-" <op> <address> <count> <last>
 command:   .res 7
-cmd_op     = command+2		; 'R' or 'W'
+cmd_op     = command+2		; 'R', 'W', or 'E'
 cmd_addr   = command+3
 cmd_count  = command+5
 cmd_last   = command+6		; byte to write (M-W) or terminator (M-R)
 CMD_LEN    = 7
+EXEC_LEN   = 5			; length of "M-E" <address>
+cmd_len:   .byte 0		; number of bytes of command to send
 
 ;*******************************************************************************
 address:   .word 0		; address requested by caller
@@ -51,6 +58,12 @@ save_status: .byte 0
 save_input:  .byte 0
 save_output: .byte 0
 save_file:   .byte 0
+
+;*******************************************************************************
+; DEVICE
+; Device number of the drive to access (0 selects zp::device)
+.export __drivemem_device
+__drivemem_device: .byte 0
 
 data:	.res CACHE_SIZE		; contents of the cached blocks
 single:	.byte 0			; uncached byte; must follow data
@@ -186,6 +199,113 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 .endproc
 
 ;*******************************************************************************
+; EXEC
+; Executes code in the drive's memory with the DOS command M-E and discards
+; the cache, since the code may change drive memory
+; IN:
+;   - .XY: the address in the drive's memory to execute
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.export __drivemem_exec
+.proc __drivemem_exec
+	stxy cmd_addr
+	jsr __drivemem_reset
+	jsr open
+	ldx #EXEC_LEN
+	lda #'e'
+	jsr transmit
+	jmp close
+.endproc
+
+;*******************************************************************************
+; DOS
+; Sends a command (if any) to the drive's command channel, then reads the
+; drive's status into mem::linebuffer.  The cache is discarded, since the
+; command may change the drive's state
+; IN:
+;   - .XY: the 0-terminated command (empty to only read the status)
+; OUT:
+;   - .A:              error code on failure
+;   - .C:              set on error
+;   - mem::linebuffer: the 0-terminated status (without the CR)
+.export __drivemem_dos
+.proc __drivemem_dos
+@cmd=r0
+@len=r2
+	stxy @cmd
+	jsr __drivemem_reset
+	jsr open
+
+	ldy #$00
+	sty @len
+	sty zp::io_status
+	lda (@cmd),y
+	beq @status		; no command, only read the status
+
+	; send the command to the command channel
+	jsr get_device
+	jsr krn::listen
+	lda zp::io_status
+	bne @unlsn		; drive is not present
+	lda #CMD_CHANNEL
+	jsr krn::second
+
+	ldy #$00
+@send:	lda (@cmd),y
+	beq @unlsn
+	jsr krn::ciout
+	iny
+	cpy #MAX_DOS_CMD
+	bcc @send
+
+@unlsn:	jsr krn::unlsn
+	lda zp::io_status
+	bne @noresp
+
+@status:
+	; open the command channel for reading
+	jsr get_device
+	jsr krn::talk
+	lda #CMD_CHANNEL
+	jsr krn::tksa
+	lda zp::io_status
+	bne @untlk		; drive is not present
+
+	; read the status until CR or EOI, keeping as much as fits
+@read:	jsr krn::acptr
+	cmp #$0d
+	beq @eol
+	ldx @len
+	cpx #MAX_STATUS
+	bcs :+
+	sta mem::linebuffer,x
+	inc @len
+:	lda zp::io_status
+	beq @read
+	and #$bf		; EOI ends the status
+	bne @ioerr
+
+@eol:	jsr krn::untlk
+	ldx @len
+	lda #$00
+	sta mem::linebuffer,x
+	clc
+	jmp close
+
+@untlk:	jsr krn::untlk
+@noresp:
+	lda #ERR_DRIVE_DID_NOT_RESPOND
+	sec
+	jmp close
+
+@ioerr:	jsr krn::untlk
+	lda #ERR_IO_ERROR
+	sec
+	jmp close
+.endproc
+
+;*******************************************************************************
 ; FIND
 ; Looks up an address in the cache
 ; IN:
@@ -243,7 +363,7 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	bcs @done
 
 	; read the response
-	lda zp::device
+	jsr get_device
 	jsr krn::talk
 	lda #CMD_CHANNEL
 	jsr krn::tksa
@@ -291,8 +411,27 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 ;   - .A: error code on failure
 ;   - .C: set on error
 .proc send
-	sta cmd_op
 	stx cmd_last
+	ldx #CMD_LEN
+
+	; fall through to transmit
+.endproc
+
+;*******************************************************************************
+; TRANSMIT
+; Sends the first bytes of the memory command buffer to the drive
+; IN:
+;   - .A:        the operation ('R', 'W', or 'E')
+;   - .X:        number of bytes of the command to send
+;   - cmd_addr:  address to access
+;   - cmd_count: number of bytes to access (M-R and M-W)
+;   - cmd_last:  last byte of the command (M-R and M-W)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc transmit
+	sta cmd_op
+	stx cmd_len
 	lda #'m'
 	sta command
 	lda #'-'
@@ -300,7 +439,7 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 
 	ldy #$00
 	sty zp::io_status
-	lda zp::device
+	jsr get_device
 	jsr krn::listen
 	lda zp::io_status
 	bne @done		; drive is not present
@@ -311,7 +450,7 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 @l0:	lda command,y
 	jsr krn::ciout
 	iny
-	cpy #CMD_LEN
+	cpy cmd_len
 	bcc @l0
 
 @done:	jsr krn::unlsn
@@ -319,6 +458,18 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	bne @err
 	RETURN_OK
 @err:	RETURN_ERR ERR_DRIVE_DID_NOT_RESPOND
+.endproc
+
+;*******************************************************************************
+; GET DEVICE
+; Returns the device number of the drive to access
+; OUT:
+;   - .A: the device number
+.proc get_device
+	lda __drivemem_device
+	bne :+
+	lda zp::device
+:	rts
 .endproc
 
 ;*******************************************************************************
