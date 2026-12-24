@@ -104,6 +104,11 @@ For example:
 
 Will write the contents of the simulated 6502's registers to the disk file `regs.txt`
 
+### Command History
+
+The cursor keys allow you to navigate to previous commands (UP) or more recent ones (DOWN).
+The last 16 commands are saved for recall in this way.
+
 ### Commands
 
 The table below is a quick reference for the available monitor commands. See

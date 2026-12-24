@@ -57,6 +57,12 @@ WIN_DEFAULT_HEIGHT = 8
 ; loop counter/scratch used when redrawing the window
 winrow = zp::monitor
 
+; size of each entry in command history
+HISTLEN = LINESIZE+1
+
+; number of commands to store in history
+HIST_SIZE = 16
+
 .segment "SHAREBSS"
 .export CMD_BUFF
 
@@ -91,6 +97,10 @@ winoff: .byte 0		; buffer row - winoff = screen row
 
 io_active: .byte 0	; !0 if screen is blanked for serial I/O (see begin_io)
 
+hist_count: .byte 0	; number of commands in the history
+hist_head:  .byte 0	; slot of the newest command in the history
+hist_pos:   .byte 0	; history entry being shown (0 = new line, 1 = newest)
+
 .ifdef vic20
 hlrow:  .byte 0			; row being converted by hl_bitmap/hl_color
 hlrows: .res SCREEN_HEIGHT	; !0 for each row reversed by hl_bitmap
@@ -117,6 +127,14 @@ __monitor_int: .byte 0	; if !0, behaved commands will stop running gracefully
 ; restore the monitor to its last state when it is re-entered
 .export screen
 screen: .res LINESIZE*HEIGHT
+
+.segment "CONSOLE_HIST"
+
+;*******************************************************************************
+; HISTORY
+; Ring buffer of recently entered commands (accessed via the monitor's data
+; bank).
+hist: .res HISTLEN*HIST_SIZE
 
 .RODATA
 ;*******************************************************************************
@@ -197,6 +215,13 @@ __monitor_window:
 	lda zp::cury
 	jsr text::drawline	; redraw the input line being edited
 	jmp @handled
+
+	; UP/DOWN: recall previous/next command from history
+:	cmp #K_UP
+	beq @hist
+	cmp #K_DOWN
+	bne :+
+@hist:	JUMP FINAL_BANK_MONITOR, history_key
 
 :	cmp #K_QUIT
 	beq @done		; RUN/STOP cancels only the monitor input
@@ -433,6 +458,8 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	sta __monitor_windowed
 	sta winreq
 	sta io_active
+	sta hist_count
+	sta hist_head
 	sta wintop
 	sta winoff
 .ifdef vic20
@@ -529,6 +556,10 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	ldxy #mem::linebuffer
 	jsr write_prompt
 
+	; start browsing history from the new (empty) line
+	lda #$00
+	sta hist_pos
+
 @loop:	jsr __monitor_inputrow
 	sta zp::cury		; screen row of the input line
 
@@ -565,13 +596,15 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 
 :	lda $100,x
 	sta CMD_BUFF,y
-	beq @exec
+	beq @push
 	inx
 	iny
 	cpy #LINESIZE
 	bcc :-
 	lda #$00
 	sta CMD_BUFF,y		; ran out of room: terminate what we did copy
+
+@push:	jsr hist_push
 
 @exec:	lda #$00
 	sta __monitor_outfile	; default to screen
@@ -666,6 +699,165 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	lda #$00
 	CALL FINAL_BANK_EXPR, expr::end_on_ws
 	pla
+	rts
+.endproc
+
+;*******************************************************************************
+; HIST PUSH
+; Adds CMD_BUFF, minus any trailing whitespace, to the command history unless
+; it matches the most recent entry or is empty
+.proc hist_push
+@ptr=r0
+@len=r2
+	; find end of command
+	ldy #$00
+@end:	lda CMD_BUFF,y
+	beq @trim
+	iny
+	bne @end
+
+	; back up over trailing whitespace
+@trim:	tya
+	beq @done		; nothing to save
+	lda CMD_BUFF-1,y
+	jsr is_whitespace
+	bne :+
+	dey
+	bpl @trim		; branch always
+:	sty @len
+
+	ldx hist_count
+	beq @add
+
+	; compare with newest entry
+	ldx hist_head
+	jsr histptr
+	stxy @ptr
+
+	ldy #$00
+@cmp:	LOADB_Y @ptr
+	cpy @len
+	beq @last
+	cmp CMD_BUFF,y
+	bne @add
+	iny
+	bne @cmp		; branch always
+@last:	tax			; does entry end here too?
+	beq @done		; same as newest command
+
+	; advance head to next slot (overwriting oldest if full)
+@add:	ldx hist_head
+	inx
+	cpx #HIST_SIZE
+	bcc :+
+	ldx #$00
+:	stx hist_head
+
+	; copy command into newest slot and terminate it after trimmed length
+	jsr histptr
+	stxy @ptr
+	STOREBLK CMD_BUFF, @ptr, HISTLEN
+	ldy @len
+	lda #$00
+	STOREB_Y @ptr
+
+	lda hist_count
+	cmp #HIST_SIZE
+	bcs @done
+	inc hist_count
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; HISTORY KEY
+; Replaces the input line with the next older (UP) or newer (DOWN) command
+; from the history
+; IN:
+;   - .A: K_UP or K_DOWN
+; OUT:
+;   - .A: 0 (key handled)
+.proc history_key
+@ptr=r0
+@back=r2
+	ldx hist_pos
+	cmp #K_UP
+	bne @down
+
+	; UP: move to older entry if there is one
+	cpx hist_count
+	bcs @ok
+	inx
+	bne @load		; branch always
+
+	; DOWN: move to newer entry (or back to the new line)
+@down:	txa
+	beq @ok
+	dex
+
+@load:	stx hist_pos
+	CALLMAIN cur::off
+
+	ldx hist_pos
+	beq @empty
+
+	; get slot (head - (pos-1)), wrapping around the ring
+	dex
+	stx @back
+	lda hist_head
+	sec
+	sbc @back
+	bcs :+
+	adc #HIST_SIZE
+:	tax
+	jsr histptr
+	stxy @ptr
+
+	; copy entry after the prompt
+	ldx prompt_len
+	ldy #$00
+@copy:	LOADB_Y @ptr
+	beq @term
+	sta mem::linebuffer,x
+	inx
+	iny
+	cpx #LINESIZE-1
+	bcc @copy
+	bcs @term		; branch always
+
+@empty:	ldx prompt_len
+@term:	lda #$00
+	sta mem::linebuffer,x
+
+	; put cursor at end of line and redraw it
+	stx zp::curx
+	lda zp::cury
+	CALLMAIN text::drawline
+
+	; show cursor at its new position
+	CALLMAIN cur::on
+
+@ok:	lda #$00
+	rts
+.endproc
+
+;*******************************************************************************
+; HISTPTR
+; Returns the address of the given history slot
+; IN:
+;   - .X: the slot
+; OUT:
+;   - .XY: the address of the slot
+.proc histptr
+	lda #<hist
+	ldy #>hist
+@l0:	dex
+	bmi @done
+	clc
+	adc #HISTLEN
+	bcc @l0
+	iny
+	bcs @l0			; branch always
+@done:	tax
 	rts
 .endproc
 

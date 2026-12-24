@@ -5,7 +5,7 @@
   - [ ] Show current scope in status bar (why not)
 - [ ] Support variable width characters (8x8 UDG's)
 - [ ] Add settings / project configuration file
-- [ ] History in monitor
+- [x] History in monitor
 - [x] Support illegal opcodes
 - [ ] Advanced (sd2iec) file stuff (create/navigate to partitions)
 
