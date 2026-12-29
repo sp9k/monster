@@ -148,6 +148,34 @@ ERR_DISK_FULL = 86
 ; monitor image mode selected without a completed linked image
 ERR_NO_LINKED_IMAGE = 87
 
+; drive debugger
+ERR_DEBUGGER_NOT_INSTALLED = 88	; drive reset while a program is debugged
+ERR_DRIVE_STACK_OVERFLOW   = 89
+ERR_NO_ACTIVE_PROGRAM      = 90
+ERR_BREAKPOINT_IN_ROM      = 91	; a BRK can't be planted in the drive's ROM
+
+;*******************************************************************************
+; drive address space (.DRIVE/.ENDDRIVE) errors
+ERR_DRIVE_NOT_ABSOLUTE     = 92
+ERR_NESTED_DRIVE           = 93
+ERR_ENDDRIVE_WITHOUT_DRIVE = 94
+ERR_UNCLOSED_DRIVE         = 95
+
+;*******************************************************************************
+; debug-info unit errors
+ERR_TOO_MANY_UNITS = 96
+ERR_UNKNOWN_UNIT   = 97
+
+;*******************************************************************************
+; drive debugger errors (continued)
+ERR_NO_SUCH_BREAKPOINT = 98
+ERR_DRIVE_DEBUG_OFF    = 99
+ERR_DRIVE_BUSY         = 100	; DOS command while the drive's DOS isn't running
+
+;*******************************************************************************
+; general errors
+ERR_OUT_OF_RANGE = 101	; a value is outside the range allowed
+
 ;*******************************************************************************
 ; DOS STATUS CODES
 ; Stands in for the code the drive reports in its error message when that

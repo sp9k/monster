@@ -552,7 +552,9 @@ start:	php			; preserve whether to restore the selection
 	jsr assembly_info
 
 	jsr clear_errors	; close errlog (if open)
-	CALLMAIN dbgi::init
+
+	; clear debug info and open the main unit
+	CALL FINAL_BANK_DEBUG, dbgi::init_main
 	jsr errlog::reset	; assembly starts fresh, including dismissed errors
 	jsr run::install_sigint	; reset SIGINT flag
 
@@ -592,7 +594,8 @@ start:	php			; preserve whether to restore the selection
 	ldxy zp::virtualpc		; end addr (seg-relative in OBJ mode)
 	CALLMAIN dbgi::endblock		; end the final block
 	CALLMAIN obj::close_section	; close final OBJ section
-@done:	jmp display_result
+@done:	CALL FINAL_BANK_DEBUG, dbgi::end_unit	; close main debug-info unit
+	jmp display_result
 
 @logerr:
 	jsr errlog::log
@@ -918,7 +921,8 @@ CUR_BANK .set FINAL_BANK_EDIT
 
 	jsr run::install_sigint	; reset SIGINT flag
 
-	CALLMAIN dbgi::init
+	; clear debug info and open the main unit
+	CALL FINAL_BANK_DEBUG, dbgi::init_main
 	jsr errlog::reset	; assembly starts fresh, including dismissed errors
 
 	; save the current source position and rewind it for assembly
@@ -991,6 +995,7 @@ CUR_BANK .set FINAL_BANK_EDIT
 
 @done:	ldxy zp::virtualpc	; block addresses are in virtualpc-space
 	CALLMAIN dbgi::endblock	; end the final debug info block
+	CALL FINAL_BANK_DEBUG, dbgi::end_unit	; close main debug-info unit
 	CALLMAIN obj::close_section	; close final OBJ section
 
 	jsr src::popgoto
@@ -3364,7 +3369,7 @@ __edit_universal_key:
 	jmp (zp::jmpvec)	; execute the delete command
 
 .PUSHSEG
-.segment "EDITCODE"	; read from the banked context
+.CODE			; read from the banked context
 @subcmds:
 .byte $77	; w delete word
 .byte $64	; d delete line
@@ -4099,7 +4104,7 @@ buffer8: lda #$07
 @done:  rts			; no input
 
 .PUSHSEG
-.segment "EDITCODE"	; read from the banked context
+.CODE			; read from the banked context
 @ex_commands:
 	.byte $65	; e - open file
 	.byte $72	; r - rename
@@ -5036,7 +5041,7 @@ clear_message = text::clrinfo
 	bcs @done		; non-printing
 	.endif
 
-:	cmp #' '
+	cmp #' '
 	bne @write
 	lda autoindent
 	beq @space

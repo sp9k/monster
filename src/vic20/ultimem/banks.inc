@@ -21,7 +21,7 @@ FINAL_BANK_BUFF            = $07
 FINAL_BANK_COPYBUFF        = $07
 FINAL_BANK_CONSOLE         = $08
 FINAL_BANK_MONITOR         = $08
-FINAL_BANK_DRIVEMEM        = FINAL_BANK_MONITOR
+FINAL_BANK_DRIVEMEM        = FINAL_BANK_DRVDBG
 FINAL_BANK_SYMBOLS         = $09
 FINAL_BANK_SYMBOL_NAMES    = $0a
 FINAL_BANK_CTX             = $0b
@@ -39,7 +39,8 @@ FINAL_BANK_FLASH           = $13
 FINAL_BANK_LINKER_AUX      = $14
 FINAL_BANK_VIEWERS         = $15
 FINAL_BANK_UNDO            = $16
-NUM_BANKS                  = $16
+FINAL_BANK_DRVDBG          = $17
+NUM_BANKS                  = $17
 
 ;*******************************************************************************
 ; Physical RAM layout (decimal bank numbers, 8 KiB each):

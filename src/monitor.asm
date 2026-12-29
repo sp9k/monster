@@ -13,6 +13,7 @@
 .include "config.inc"
 .include "cursor.inc"
 .include "debug.inc"
+.include "debuginfo.inc"
 .include "draw.inc"
 .include "gui.inc"
 .include "guis.inc"
@@ -78,6 +79,13 @@ __monitor_windowed: .byte 0
 ; pending window action with bit 7 set (0 if none)
 winreq: .byte 0
 
+;*******************************************************************************
+; INT
+; If !0, behaved commands will stop running gracefully.  Shared RAM, so that
+; commands in every bank can see it
+.export __monitor_int
+__monitor_int: .byte 0
+
 .segment "CONSOLE_VARS"
 
 ; the buffer row that the monitor's input is on
@@ -114,10 +122,8 @@ __monitor_outfile: .byte 0
 
 ;*******************************************************************************
 ; SIGNALS
-.export __monitor_int
 .export __monitor_quit
 __monitor_quit: .byte 0	; if !0, console will quit when command returns to it
-__monitor_int: .byte 0	; if !0, behaved commands will stop running gracefully
 
 .segment "CONSOLE_BSS"
 
@@ -1004,6 +1010,11 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	JUMPMAIN draw::resetline
 .endproc
 
+; line for UPDATE VIEW to show instead of the host PC's (see UPDATE DRIVE VIEW)
+view_drive = zp::debuggertmp+4
+view_file  = zp::debuggertmp+5
+view_line  = zp::debuggertmp+6
+
 ;*******************************************************************************
 ; UPDATE PC VIEW
 ; Updates the source view above the monitor window to follow the debugger's
@@ -1013,6 +1024,38 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ; editor cursor around the call.
 .export __monitor_update_pc_view
 .proc __monitor_update_pc_view
+	lda #$00
+	sta view_drive
+	beq update_view		; branch always
+.endproc
+
+;*******************************************************************************
+; UPDATE DRIVE VIEW
+; Updates the source view above the monitor window to follow the stopped
+; drive program's PC (in the drive's address space)
+; IN:
+;   - .XY: the drive program's PC
+.export __monitor_update_drive_view
+.proc __monitor_update_drive_view
+	CALL FINAL_BANK_DEBUG, dbgi::addr2line_drive
+	bcs @done		; PC isn't in any drive code's lines
+	sta view_file
+	stxy view_line
+	lda #$80
+	sta view_drive
+	jmp update_view
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; UPDATE VIEW
+; Updates the source view above the monitor window to follow the host PC or,
+; if view_drive is set, to show the given drive line
+; IN:
+;   - view_drive: bit 7 set to show the given line, else the host PC's line
+;   - view_file:  the file ID of the drive line (if view_drive is set)
+;   - view_line:  the drive line (if view_drive is set)
+.proc update_view
 	; swap in the editor's cursor (the monitor owns the live one)
 	lda zp::cury
 	pha
@@ -1023,7 +1066,16 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	lda gui::cursave_x
 	sta zp::curx
 
+	bit view_drive
+	bmi @drive
 	CALLMAIN dbg::update_pc_view
+	jmp @updated
+
+@drive:	lda view_file
+	ldxy view_line
+	CALLMAIN dbg::update_line_view
+
+@updated:
 .ifdef vic20
 	jsr hl_update		; the view may have scrolled or recolored rows
 .endif
@@ -1522,18 +1574,9 @@ rowshi:
 	pha
 .ifdef vic20
 	lda $9111		; ack CA1 (RESTORE) so future NMIs can fire
-	lda exp::bank
-	pha			; save current bank
-	lda #FINAL_BANK_MONITOR
-	SELECT_BANK_A
+.endif
 	lda #$01
 	sta __monitor_int	; set INT flag
-	pla
-	SELECT_BANK_A		; restore bank
-.else
-	lda #$01
-	sta __monitor_int
-.endif
 	pla
 	rti
 .endproc

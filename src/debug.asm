@@ -192,6 +192,7 @@ breaksave:        .res MAX_BREAKPOINTS ; backup of instructions under the BRKs
 .export __debug_gotolabel
 .export __debug_load_file
 .export __debug_update_pc_view
+.export __debug_update_line_view
 .export __debug_setbrkatline
 .export __debug_setbrkataddr
 .export __debug_brksetaddr
@@ -203,6 +204,7 @@ __debug_gotoaddr:             JUMP FINAL_BANK_DBGUI, gotoaddr
 __debug_gotolabel:            JUMP FINAL_BANK_DBGUI, gotolabel
 __debug_load_file:            JUMP FINAL_BANK_DBGUI, loadfile
 __debug_update_pc_view:       JUMP FINAL_BANK_DBGUI, update_pc_view
+__debug_update_line_view:     JUMP FINAL_BANK_DBGUI, update_line_view
 __debug_setbrkatline:         JUMP FINAL_BANK_DBGUI, setbrkatline
 __debug_setbrkataddr:         JUMP FINAL_BANK_DBGUI, setbrkataddr
 __debug_brksetaddr:           JUMP FINAL_BANK_DBGUI, brksetaddr
@@ -216,6 +218,7 @@ __debug_gotoaddr             = gotoaddr
 __debug_gotolabel            = gotolabel
 __debug_load_file            = loadfile
 __debug_update_pc_view       = update_pc_view
+__debug_update_line_view     = update_line_view
 __debug_setbrkatline         = setbrkatline
 __debug_setbrkataddr         = setbrkataddr
 __debug_brksetaddr           = brksetaddr
@@ -1448,9 +1451,8 @@ __debug_step:
 ;  - .XY: the line that was navigated to
 .proc gotoaddr
 	CALLMAIN dbgi::addr2line	; get the line #
-	bcs @done		; error
-	jmp goto_file_line
-@done:	rts
+	bcc goto_file_line	; target found
+	rts			; error
 .endproc
 
 ;*******************************************************************************
@@ -1465,25 +1467,35 @@ __debug_step:
 	CALLMAIN lbl::get_line
 	; Source lines are one-based; zero means no definition location.
 	cpx #$00
-	bne @goto
+	bne goto_file_line
 	cpy #$00
-	bne @goto
+	bne goto_file_line
 	sec
 	rts
-@goto:	jmp goto_file_line
 .endproc
 
-; IN: .A = file ID, .XY = source line. OUT: as for gotoaddr/gotolabel.
+;*******************************************************************************
+; GOTO FILE LINE
+; Navigates the editor to the given line of the given file.  Enter at STORED
+; when dbgi::file and LINE have already been set
+; IN:
+;  - .A:  the file ID
+;  - .XY: the line number
+; OUT:
+;  - .C:  set on failure (the file couldn't be loaded)
+;  - .XY: the line that was navigated to
 .proc goto_file_line
-@line=debugtmp+2
+line=debugtmp+2
 	sta dbgi::file
-	stxy @line
+	stxy line
+
+stored:	lda dbgi::file
 	jsr loadfile		; load file (if not already)
 	bcs @done		; error
 
-	ldxy @line
+	ldxy line
 	CALLMAIN edit::gotoline
-	ldxy @line
+	ldxy line
 	clc			; ok
 @done:	rts
 .endproc
@@ -1495,19 +1507,48 @@ __debug_step:
 ; Called when stepping/resuming from the monitor so that the source view
 ; follows the code being debugged, as it does in the GUI interface.
 .proc update_pc_view
-	lda mon::windowed
-	beq @done		; monitor window not open; no view to update
-	lda zp::editor_height
-	cmp #$ff
-	beq @done		; the window covers the source view
+	jsr source_hidden
+	beq @done		; no source view to update
+
+	ldxy sim::pc
+	CALLMAIN dbgi::addr2line	; get the PC's file and line
+	bcc update_line_view	; show the line (the next proc)
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; UPDATE LINE VIEW
+; If the monitor window is open, updates the source view above it to show
+; (and highlight) the given line
+; IN:
+;  - .A:  the file ID of the line
+;  - .XY: the line number
+.proc update_line_view
+	sta dbgi::file
+	stxy goto_file_line::line
+	jsr source_hidden
+	beq @done		; no source view to update
 
 	; highlight the selected line
 	jsr cur::off
-	ldxy sim::pc
-	jsr gotoaddr		; navigate to the line of the new PC
-	bcs @done		; no line matches the address
+	jsr goto_file_line::stored
+	bcs @done		; the file couldn't be loaded
 	CALLMAIN edit::sethighlight
 	inc lineset
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; SOURCE HIDDEN
+; Checks if there is no source view above the monitor window
+; OUT:
+;  - .Z: set if the monitor window isn't open or covers the source view
+.proc source_hidden
+	lda mon::windowed
+	beq @done		; monitor window not open
+
+	lda zp::editor_height
+	eor #$ff		; if $ff, window is covering the source view
 @done:	rts
 .endproc
 

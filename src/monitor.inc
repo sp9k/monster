@@ -14,6 +14,7 @@
 .import __monitor_reenter
 .import __monitor_quit
 .import __monitor_update_pc_view
+.import __monitor_update_drive_view
 .import __monitor_window
 .import __monitor_windowed
 .import __monitor_winheight
@@ -35,6 +36,7 @@
 	reenter        = __monitor_reenter
 	quit           = __monitor_quit
 	update_pc_view = __monitor_update_pc_view
+	update_drive_view = __monitor_update_drive_view
 	window         = __monitor_window
 	windowed       = __monitor_windowed
 	winheight      = __monitor_winheight

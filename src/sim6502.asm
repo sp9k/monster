@@ -5,7 +5,9 @@
 ;*******************************************************************************
 
 .include "asmflags.inc"
+.include "flags.inc"
 .include "macros.inc"
+.include "drvdbg.inc"
 .include "ram.inc"
 .include "vmem.inc"
 .include "watches.inc"
@@ -134,6 +136,8 @@ __sim_rti_irq: .byte 0
 .export __sim_stopwatch
 __sim_stopwatch: .res 3
 
+.assert __sim_stopwatch = __sim_irq_depth+2, error, "MISC_SIZE layout"
+
 ; raster position: CPU cycles elapsed within the current video frame.
 ; The UI derives LINE and CYC from this:
 ;  - LINE = raster / CYCLES_PER_LINE
@@ -182,6 +186,22 @@ nmi_prev: .byte 0
 
 ; temp storage for via_read/via_write
 viatmp: .byte 0
+
+;*******************************************************************************
+; DRIVE STEP STATE
+; drive_step is only used by the drive debugger
+; set (bit 7) while drive_step runs: memory is the disk drive's (through the
+; drive debugger) and none of the host's hardware is emulated
+drive_mode: .byte 0
+
+; stack pointer to return to drive_step from an aborted instruction
+step_sp: .byte 0
+
+; result of drive_step, or a byte read from the drive
+drive_res: .byte 0
+
+REGS_SIZE = 7			; register state
+MISC_SIZE = 5			; interrupt depth, RTI flag, and stopwatch
 
 ; if !0, we're executing a TRACE (not STEP).  The debugger sets/clears this
 ; flag (see debug.asm); it must only ever hold 0 or 1 (see vmem_load).
@@ -774,9 +794,11 @@ cycles_tab:
 	sta __sim_illegal
 	sta step_cycles
 .ifdef c64
-	jsr __chips_begin
 	lda #$00
 	sta ea_cached
+	bit drive_mode
+	bmi :+			; no chips in the drive
+	jsr __chips_begin
 
 	; check if opcode is BRK/JAM and, if they are, exit without ticking
 	; chip clock
@@ -830,8 +852,14 @@ cycles_tab:
 	cmp #$01
 	bcs @fail
 
+	; no watches or host hardware for the drive's program
+	bit drive_mode
+	bpl @watch
+	clc
+	rts
+
 	; check if a watch was triggered
-	lda watch::num
+@watch:	lda watch::num
 	beq @update			; if no watches -> continue
 	lda __sim_affected
 	and #(OP_LOAD|OP_STORE)
@@ -849,7 +877,7 @@ cycles_tab:
 	pla
 
 	ldxy __sim_effective_addr	; .XY = address that was accessed
-	CALLMAIN watch::mark		; check if a watch was triggered
+	jsr watch_mark		; check if a watch was triggered
 .ifdef c64
 	php
 	jsr @hardware		; a watch must not discard an already sampled interrupt
@@ -909,6 +937,270 @@ cycles_tab:
 
 @go:
 	jmp (@handler)
+.endproc
+
+;*******************************************************************************
+; DRIVE STEP
+; Executes one instruction of the program in the disk drive.  Memory is
+; accessed through the drive debugger (drvdbg::sim_load and sim_store) and
+; none of the host's hardware is emulated.  An instruction that accesses the
+; drive's I/O is not executed.  The host program's state is kept
+; IN:
+;   - .XY: address of the drive program's registers (register state order)
+; OUT:
+;   - .A: if .C is set: 0 (BRK or JAM), SIM_IO, or error code
+;   - .C: set if the instruction was not executed (registers unchanged)
+.export __sim_drive_step
+.proc __sim_drive_step
+regs=r0
+ptr=$0100+MISC_SIZE+REGS_SIZE+1	; registers' address, from the SP
+	; save the address and the host's registers on the stack
+	tya
+	pha
+	txa
+	pha
+	ldx #REGS_SIZE-1
+:	lda __sim_register_state,x
+	pha
+	dex
+	bpl :-
+
+	; and the host's interrupt depth and stopwatch, which start at 0
+	ldx #MISC_SIZE-1
+:	lda __sim_irq_depth,x
+	pha
+	lda #$00
+	sta __sim_irq_depth,x
+	dex
+	bpl :-
+
+	; get the drive's registers
+	tsx
+	lda ptr,x
+	sta regs
+	lda ptr+1,x
+	sta regs+1
+	ldy #REGS_SIZE-1
+:	lda (regs),y
+	sta __sim_register_state,y
+	dey
+	bpl :-
+
+	lda #$00
+	sta __sim_tracing
+	lda #$80
+	sta drive_mode
+
+	tsx
+	stx step_sp
+	jsr step
+	lda #$00		; BRK or JAM if .C is set
+
+	; drive_abort returns here with the stack reset, .A = reason, .C set
+done:	sta drive_res
+	lda #$00
+	rol
+	sta drive_mode		; .C (not drive mode any more)
+	bne @host
+
+	; executed: return the registers
+	tsx
+	lda ptr,x
+	sta regs
+	lda ptr+1,x
+	sta regs+1
+	ldy #REGS_SIZE-1
+:	lda __sim_register_state,y
+	sta (regs),y
+	dey
+	bpl :-
+
+	; restore the host's state
+@host:	ldx #$00
+:	pla
+	sta __sim_irq_depth,x
+	inx
+	cpx #MISC_SIZE
+	bne :-
+	ldx #$00
+:	pla
+	sta __sim_register_state,x
+	inx
+	cpx #REGS_SIZE
+	bne :-
+	pla
+	pla
+
+	lsr drive_mode		; .C = not executed
+	lda drive_res
+	rts
+.endproc
+
+;*******************************************************************************
+; DRIVE LOAD
+; Loads a byte of the drive's memory.  An access that fails (I/O or an error)
+; aborts the instruction
+; IN:
+;   - .XY: the address in the drive's memory
+; OUT:
+;   - .A:  the byte loaded
+;   - .XY: unchanged
+.proc drive_load
+	txa
+	pha
+	tya
+	pha
+	CALL FINAL_BANK_DRVDBG, drvdbg::sim_load
+	bcs drive_abort
+	sta drive_res
+	pla
+	tay
+	pla
+	tax
+	lda drive_res		; flags for the byte
+	rts
+.endproc
+
+;*******************************************************************************
+; DRIVE STORE
+; Stores a byte to the drive's memory.  An access that fails (I/O or an error)
+; aborts the instruction
+; IN:
+;   - .A:  the byte to store
+;   - .XY: the address in the drive's memory
+; OUT:
+;   - .A, .X, .Y: unchanged
+;   - .C:         clear
+.proc drive_store
+	sta drive_res
+	pha
+	txa
+	pha
+	tya
+	pha
+	lda drive_res
+	CALL FINAL_BANK_DRVDBG, drvdbg::sim_store
+	bcs drive_abort
+	pla
+	tay
+	pla
+	tax
+	pla
+	;clc
+	rts
+.endproc
+
+;*******************************************************************************
+; DRIVE ABORT
+; Abandons the instruction being executed and returns from drive_step
+; IN:
+;   - .A: the reason (SIM_IO or error code)
+;   - .C: set
+.proc drive_abort
+	ldx step_sp
+	txs
+	jmp __sim_drive_step::done
+.endproc
+
+;*******************************************************************************
+; WATCH IN RANGE
+; Checks if the given address is in the range of the given watch
+; IN:
+;  - .XY: the address to check
+;  - .A:  the ID of the watch to check
+; OUT:
+;  - .Z: set if the given address IS within the given watch's range
+.proc watch_in_range
+@addr=r0
+@watchstart=r2
+@watchstop=r4
+	stxy @addr
+	tax
+@chklo:
+	lda @addr+1
+	cmp watch::his,x
+	bcc @no 		; if MSB < addr's, not in range of this watch
+	beq :+
+	bcs @chkstop		; if MSB > addr's, addr is above low bound
+
+:	lda @addr
+	cmp watch::los,x
+	bcc @no			; if MSB == addr's and LSB > addr's, try next
+
+@chkstop:
+	lda @addr+1
+	cmp watch::stophis,x
+	bcc @yes
+	beq :+
+	bcs @no			; if MSB > addr, not in range of this watch
+:	lda @addr
+	cmp watch::stoplos,x ; if LSB <= addr, addr is in range
+	beq @yes
+	bcc @yes
+@no:	sec
+	rts
+@yes:	clc
+	rts
+.endproc
+
+;*******************************************************************************
+; WATCH MARK
+; Marks the watch(es) for the given address (if there is one) as DIRTY. Even if
+; its value has not changed.
+; If there is no watch at the given address, sets the "previous" value for that
+; watch to the current value
+; IN:
+;  - .XY: the address to mark dirty (if a watch exists for it)
+;  - .A:  the mode to mark dirty: WATCH_LOAD, WATCH_STORE, or WATCH_LOAD_STORE
+; OUT:
+;  - .A: the first watch that matched the criteria to activate the trigger
+;  - .C: set if the given address was being watched by at least 1 watch
+.proc watch_mark
+@cnt=r6
+@addr=r7
+@found=r9
+@mode=ra
+@match=rb
+@val=rc
+	sta @mode
+
+	lda #$00
+	sta @found
+
+	stxy @addr
+	; get the value the instruction loaded or stored
+	lda __sim_effective_val
+	sta @val
+
+	ldx watch::num
+	beq @done
+	dex
+	stx @cnt
+
+@l0:	lda @cnt
+	ldxy @addr
+	jsr watch_in_range		; is the address in range for this watch?
+	ldx @cnt
+	bcs @next
+
+	lda @mode
+	and watch::flags,x
+	beq @next			; if different mode, skip
+
+	lda #WATCH_DIRTY
+	ora watch::flags,x
+	sta watch::flags,x	; mark this watchpoint as DIRTY
+	lda @val
+	sta watch::vals,x
+	inc @found
+	stx @match
+
+@next:	dec @cnt
+	bpl @l0
+@done:	ldx @found
+	cpx #$01		; set .C if @found >= 1
+	lda @match
+	rts
 .endproc
 
 ;*******************************************************************************
@@ -1286,19 +1578,11 @@ cycles_tab:
 	sta @ptr				; @ptr = ZP index
 	ldy #0				; hi byte of ZP addr = $00
 	ldx @ptr
-.ifdef c64
-	jsr vmem_load
-.else
-	jsr vmem::load			; A = virtual ZP[@ptr]
-.endif
+	jsr vmem_load			; A = virtual ZP[@ptr]
 	sta __sim_effective_addr
 	inc @ptr
-	ldx @ptr				; .Y restored to 0 by vmem::load
-.ifdef c64
-	jsr vmem_load
-.else
-	jsr vmem::load			; A = virtual ZP[@ptr+1]
-.endif
+	ldx @ptr			; .Y restored to 0 by vmem_load
+	jsr vmem_load			; A = virtual ZP[@ptr+1]
 	sta __sim_effective_addr+1
 	lda #MODE_ZP|MODE_X_INDEXED|MODE_INDIRECT
 	sta __sim_op_mode
@@ -1322,11 +1606,7 @@ cycles_tab:
 	sta @ptr				; @ptr = ZP pointer address
 	ldy #0
 	ldx @ptr
-.ifdef c64
-	jsr vmem_load
-.else
-	jsr vmem::load			; A = virtual ZP[@ptr] = base addr lo
-.endif
+	jsr vmem_load			; A = virtual ZP[@ptr] = base addr lo
 	clc
 	adc __sim_reg_y
 	sta __sim_effective_addr
@@ -1334,12 +1614,8 @@ cycles_tab:
 	rol				; page-cross flag
 	sta @page_cross
 	inc @ptr
-	ldx @ptr				; .Y restored to 0 by vmem::load
-.ifdef c64
-	jsr vmem_load
-.else
-	jsr vmem::load			; A = virtual ZP[@ptr+1] = base addr hi
-.endif
+	ldx @ptr			; .Y restored to 0 by vmem_load
+	jsr vmem_load			; A = virtual ZP[@ptr+1] = base addr hi
 .ifdef c64
 	sta indexed_high
 .endif
@@ -1476,7 +1752,8 @@ indexed_high: .byte 0
 .endif
 
 ;*******************************************************************************
-; VIRTUAL STACK HELPERS - use vmem::store/load so BLK5 (SIM bank) is untouched
+; VIRTUAL STACK HELPERS - stack is never mapped directly while tracing, so
+; BLK5 (SIM bank) is untouched
 ;*******************************************************************************
 vpush:				; push .A onto virtual stack at $01SP, dec SP
 	ldy #1				; stack page hi = $01
@@ -1485,10 +1762,8 @@ vpush:				; push .A onto virtual stack at $01SP, dec SP
 	stx __sim_effective_addr	; (and don't fire on a stale address)
 .ifdef c64
 	sta __sim_effective_val
-	jsr vmem_store
-.else
-	jsr vmem::store			; .A preserved by vmem::store; ldy/ldx don't touch .A
 .endif
+	jsr vmem_store			; .A preserved; ldy/ldx don't touch .A
 	dec __sim_reg_sp
 	rts
 
@@ -1503,7 +1778,7 @@ vpull:				; inc SP, pull byte from virtual stack into .A
 	sta __sim_effective_val
 	rts
 .else
-	jmp vmem::load
+	jmp vmem_load
 .endif
 
 ;*******************************************************************************
@@ -3717,6 +3992,10 @@ h_nop_absx:
 ;   - .A: byte loaded from the requested address
 .proc vmem_load
 @target=r0
+	bit drive_mode
+	bpl :+
+	jmp drive_load		; the drive's memory
+:
 .ifdef c64
 	jsr __chips_read_cycle
 	jsr __chips_mapped
@@ -3784,6 +4063,10 @@ __sim_bus_read_done:
 ;   - .A:  byte to store
 .proc vmem_store
 @target=r0
+	bit drive_mode
+	bpl :+
+	jmp drive_store		; the drive's memory
+:
 .ifdef c64
 	jsr __chips_write_cycle
 

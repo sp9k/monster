@@ -10,6 +10,7 @@
 .include "source.inc"
 .include "strings.inc"
 .include "errors.inc"
+.include "expr.inc"
 .include "kernal.inc"
 .include "labels.inc"
 .include "symbolpagesconst.inc"
@@ -21,6 +22,11 @@
 .include "target.inc"
 .include "zeropage.inc"
 .include "limits.inc"
+.include "asm.inc"
+.include "asmflags.inc"
+.include "codes.inc"
+.include "drvdbg.inc"
+.include "line.inc"
 .macpack longbranch
 
 ; Debug info constants
@@ -51,6 +57,12 @@ OP_SET_PC       = $06
 
 SIZEOF_BLOCK_HEADER     = 14
 SIZEOF_BLOCK_HEADER_OBJ = 10	; .O header doesn't contain line prog start/stop
+
+; debug-info unit constants (same values as in debuginfo.inc)
+MAX_UNITS    = 16
+UNIT_MAIN    = $01	; unit 0 from a full assembly/link/load
+UNIT_DRIVE   = $02	; unit has at least one SEG_DRIVE block
+UNIT_NO_FILE = $ff	; begin_unit: take file ID from unit's first block
 
 ;*******************************************************************************
 ; Debug info pointers
@@ -128,6 +140,13 @@ debuginfo_end:
 .export __debuginfo_get_fileid
 .export __debug_prepare_files, __debug_dump_files, __debug_load_files
 .export __debug_local_file, __debug_global_file
+.export __debug_directive, __debug_startpass, __debug_endpass
+.export __debug_drive_space
+.export __debug_addr2line_drive, __debug_line2addr_drive
+.export __debug_drive_has_line
+.export __debug_begin_unit, __debug_end_unit, __debug_unload_unit
+.export __debug_init_main
+.export __debug_get_unit, __debug_find_unit
 
 .RODATA
 
@@ -153,18 +172,63 @@ __debug_dump_files    = dump_files
 __debug_load_files    = load_files
 __debug_local_file    = local_objfile
 __debug_global_file   = global_file
+__debug_directive       = directive
+__debug_startpass       = startpass
+__debug_endpass         = endpass
+__debug_drive_space     = drive_space
+__debug_addr2line_drive = addr2line_drive
+__debug_line2addr_drive = line2addr_drive
+__debug_drive_has_line  = drive_has_line
+__debug_begin_unit      = begin_unit
+__debug_init_main       = init_main
+__debug_end_unit        = end_unit
+__debug_unload_unit     = unload_unit
+__debug_get_unit        = get_unit
+__debug_find_unit       = find_unit
 
 .segment "DEBUGINFO_VARS"
 
 ;*******************************************************************************
 cached_id: .byte $00	; debug file ID for __src_file_cache_tag
+
+;*******************************************************************************
+; DRIVE SCOPE
+; !0 if blocks are in the drive's address space (have the SEG_DRIVE tag)
+; bit 0 is set between .DRIVE and .ENDDRIVE; bit 7 is set by DRIVE SPACE
+drivescope: .byte 0
+
+; .DRIVE (0) or .ENDDRIVE (1): the directive being executed
+pending: .byte 0
+
+; virtual and physical PCs at .DRIVE, used to resume the host's PC at .ENDDRIVE
+drive_vpc: .word 0
+drive_pc:  .word 0
+
+; virtual PC for .DRIVE/.ENDDRIVE.  After .DRIVE, contains the drive address
+; of the drive code until .ENDDRIVE
+drive_newpc: .word 0
+
+; bit 7 set if ADDR2LINE/LINE2ADDR sould search drive blocks
+lookup_space: .byte 0
 numblocks:  .byte 0	; number of blocks that we have debug info for
 block_open: .byte 0	; if !0, we are creating a block, when this is set
 			; creating a new block will first close the open one
 
-; named slots hold a filename; empty slots use byte one for buffer ID plus one
-; two zero bytes mark a released slot
-.export __debug_filenames
+;*******************************************************************************
+; units: the blocks produced by one assembly (see debug-units-plan.md)
+numunits:    .byte 0
+unit_open:   .byte 0		; !0 between begin_unit and end_unit
+unit_files:  .res MAX_UNITS	; top-level global file ID
+unit_firsts: .res MAX_UNITS	; first block index
+unit_counts: .res MAX_UNITS	; # of blocks
+unit_flags:  .res MAX_UNITS	; UNIT_MAIN / UNIT_DRIVE
+
+;*******************************************************************************
+; FILENAMES
+; Buffers for each filename. May be:
+;  - a 0-terminated filename
+;  - unnamed buffer from editor (buffer ID + 1 (!0))
+;  - free (2 consecutive 0 bytes)
 __debug_filenames:
 filenames: .res MAX_FILES * MAX_FILENAME_LEN
 
@@ -217,7 +281,9 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	lda #$00
 	sta numblocks
 	sta block_open
-	rts
+	sta numunits
+	sta unit_open
+	JUMP FINAL_BANK_DRVDBG, drvdbg::clear_frags
 .endproc
 
 ;*******************************************************************************
@@ -610,9 +676,24 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 .endproc
 
 ;*******************************************************************************
+; ADDR2LINE DRIVE
+; Like ADDR2LINE, but for an address in the drive's memory. Only searches
+; blocks assembled inside .DRIVE (SEG_DRIVE).
+; IN:
+;  - .XY: the drive address to get the location of
+; OUT:
+;  - .A:  file-id of the address
+;  - .XY: line number of the address
+;  - .C:  set on error
+.proc addr2line_drive
+	sec
+	skb			; skip the CLC of ADDR2LINE
+.endproc
+
+;*******************************************************************************
 ; ADDR2LINE
 ; returns the filename and address that correspond
-; to the given address
+; to the given address.  Only host blocks are searched (see ADDR2LINE DRIVE)
 ; IN:
 ;  - .XY: the address to get the location of
 ; OUT:
@@ -624,16 +705,27 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 @cnt          = r4
 @match_found  = r5
 @matched_line = r6
+	clc
+	ror lookup_space	; .C -> bit 7: address space to search
 	stxy @addr
 	lda #$00
 	sta @match_found
+	lda numblocks
 	sta @cnt
 
-@l0:	; load the next block to search for the address in
-	lda @cnt
+@next:	; load the next block (newest first) to search for the address in
+	ldx @cnt
+	bne :+
+	RETURN_ERR ERR_LINE_NOT_FOUND	; no blocks left, address isn't mapped
+
+:	dex
+	stx @cnt
+	txa
 	jsr get_block_by_id
-	bcc @checkstop
-	RETURN_ERR ERR_LINE_NOT_FOUND	; no next block, address isn't mapped
+
+@checkspace:
+	jsr in_space
+	bne @next	; block is in the other address space
 
 ; is the address we're looking for in the range [blockstart, blockstop)?
 @checkstop:
@@ -654,11 +746,7 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	bcs @findline 	; blockstart <= addr < blockstop, find the line #
 :	lda @addr
 	cmp blockstart
-	bcs @findline   ; blockstart <= addr < blockstop, find the line #
-
-@next:	inc @cnt
-	bne @l0
-	RETURN_ERR ERR_LINE_NOT_FOUND
+	bcc @next	; addr < blockstart, skip to the next block
 
 ; run the line program until we find the line that is mapped to the given addr
 @findline:
@@ -695,8 +783,24 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 .endproc
 
 ;*******************************************************************************
+; LINE2ADDR DRIVE
+; Like LINE2ADDR, but only blocks assembled inside .DRIVE (SEG_DRIVE) are
+; searched
+; IN:
+;  - .XY: the line to get the address of
+;  - .A:  the file ID of the file containing the line
+; OUT:
+;  - .XY: the drive address of the given line
+;  - .C:  set if the line is not mapped to a drive address
+.proc line2addr_drive
+	sec
+	skb			; skip the CLC of LINE2ADDR
+.endproc
+
+;*******************************************************************************
 ; LINE2ADDR
-; Returns the address of the given line.
+; Returns the address of the given line.  Only host blocks are searched
+; (see LINE2ADDR DRIVE)
 ; IN:
 ;  - .XY: the line to get the address of
 ;  - .A:  the file ID of the file containing the line
@@ -704,25 +808,37 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 ;  - .XY: the address of the given line
 ;  - .C:  set if no address is mapped to the current line
 .proc line2addr
+	clc
+	pha
+	lda #$00
+space:	ror			; .C -> bit 7: address space to search
+	sta lookup_space	; bit 6: only check the block's line range
 @line=r2
 @cnt=r4
 @file=r5
+	pla
 	sta @file
 	stxy @line
-	lda #$00
+	lda numblocks
 	sta @cnt
 
-; find the first block that contains the file and line we are looking for
-@l0:	lda @cnt
+; find the newest block that contains the file and line we are looking for
+@next:	ldx @cnt
+	bne :+
+	RETURN_ERR ERR_LINE_NOT_FOUND	; no blocks left, line isn't mapped
+
+:	dex
+	stx @cnt
+	txa
 	jsr get_block_by_id
-	bcc @checkfile
-	RETURN_ERR ERR_LINE_NOT_FOUND
 
 ; does the file ID match the file we're looking for?
 @checkfile:
 	lda file
 	cmp @file
 	bne @next	; if the file doesn't match, try the next block
+	jsr in_space
+	bne @next	; block is in the other address space
 
 ; is the line we're looking for in the range [blockstart, blockstop]?
 @checkstop:
@@ -733,7 +849,7 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	bcs @next	; line > (linebase+numlines), skip to next block
 :	lda @line
 	cmp linestop
-	beq @findaddr	; line == (linebase+numlines), find the line #
+	beq @inrange	; line == (linebase+numlines), find the line #
 	bcs @next
 
 @checkstart:
@@ -741,16 +857,14 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	cmp blocklinebase+1
 	bcc @next	; line < linebase, skip to the next block
 	beq :+
-	bcs @findaddr	; linebase <= line < (linebase+numlines), find address
+	bcs @inrange	; linebase <= line < (linebase+numlines), find address
 :	lda @line
 	cmp blocklinebase
-	bcs @findaddr	; linebase <= line < (linebase+numlines), find address
+	bcc @next	; line < linebase, skip to the next block
 
-@next:	inc @cnt
-	lda @cnt
-	cmp numblocks
-	bcc @l0	 	; repeat until we've checked all blocks
-	RETURN_ERR ERR_LINE_NOT_FOUND
+@inrange:
+	bit lookup_space
+	bvs @found	; only checking the range
 
 ; run the line program for the block until we find a match for our line
 @findaddr:
@@ -772,6 +886,22 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	; the line isn't mapped in this block's program; continue searching
 	; the remaining blocks
 	bcs @next	; branch always
+.endproc
+
+;*******************************************************************************
+; DRIVE HAS LINE
+; Checks if the given line is inside the line range of a block assembled
+; inside .DRIVE (SEG_DRIVE), even if no code is mapped to the line itself
+; IN:
+;  - .XY: the line to check
+;  - .A:  the file ID of the file containing the line
+; OUT:
+;  - .C:  set if the line is not in drive code
+.proc drive_has_line
+	pha
+	lda #$80
+	sec			; .A becomes $c0: drive space, range only
+	jmp line2addr::space
 .endproc
 
 ;*******************************************************************************
@@ -1116,13 +1246,676 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 .endproc
 
 ;*******************************************************************************
+; IN SPACE
+; Checks if the block loaded by GET BLOCK BY ID is in the address space that
+; the current lookup searches (see lookup_space)
+; OUT:
+;   - .Z: set if the block is in the searched address space
+.proc in_space
+	lda seg_id
+	cmp #SEG_DRIVE
+	beq :+
+	lda #$00
+:	eor lookup_space	; drive block/lookup: bit 7 set
+	and #$80
+	rts
+.endproc
+
+;*******************************************************************************
+; BEGIN UNIT
+; Starts a new unit: the blocks created from here until END UNIT.  An open
+; unit is ended first, and a non-MAIN unit for the same file is unloaded
+; IN:
+;   - .A: global file ID of the unit's top-level file (or UNIT_NO_FILE)
+;   - .X: unit flags (UNIT_MAIN)
+; OUT:
+;   - .A: error code (if .C is set)
+;   - .C: set if the unit table is full
+.proc begin_unit
+	pha			; save file ID
+	txa
+	pha			; save flags
+	jsr end_unit		; close any open unit
+
+	; unload a monitor unit assembled from the same file
+	tsx
+	lda $0102,x		; file ID
+	cmp #UNIT_NO_FILE
+	beq @add
+	jsr find_unit
+	bcs @add
+	tax
+	lda unit_flags,x
+	and #UNIT_MAIN
+	bne @add
+	txa
+	jsr unload_unit
+
+@add:	pla			; restore flags
+	ldx numunits
+	cpx #MAX_UNITS
+	bcs @full
+
+	; add the entry for the new unit
+	sta unit_flags,x
+	pla
+	sta unit_files,x
+	lda numblocks
+	sta unit_firsts,x
+	lda #$00
+	sta unit_counts,x
+	inc numunits
+	inc unit_open
+	;clc
+	rts
+
+@full:	pla
+	RETURN_ERR ERR_TOO_MANY_UNITS
+.endproc
+
+;*******************************************************************************
+; INIT MAIN
+; Clears all debug info and begins the main unit.  The unit's file ID is taken
+; from its first block
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc init_main
+	jsr init
+	lda #UNIT_NO_FILE
+	ldx #UNIT_MAIN
+	jmp begin_unit
+.endproc
+
+;*******************************************************************************
+; CLOSE UNIT
+; Ends the open unit (if any) so that the unit table is complete
+; IN:
+;   - .A: preserved
+; OUT:
+;   - .A: unchanged
+.proc close_unit
+	pha
+	jsr end_unit
+	pla
+	rts
+.endproc
+
+;*******************************************************************************
+; END UNIT
+; Ends the open unit (if any).  Its block count is set, its file ID is taken
+; from its first block if none was given, it is tagged UNIT_DRIVE if any of
+; its blocks is SEG_DRIVE, and it is dropped if it has no blocks
+.proc end_unit
+@hdr=r8
+@unit=ra
+@i=rb
+	lda unit_open
+	beq @done
+	lda #$00
+	sta unit_open
+
+	; end the final block if it was left open
+	lda block_open
+	beq :+
+	ldxy zp::virtualpc
+	jsr end_block
+
+:	; count = numblocks - first (the open unit is the last one)
+	ldx numunits
+	dex
+	stx @unit
+	lda numblocks
+	sec
+	sbc unit_firsts,x
+	sta unit_counts,x
+	beq @drop
+
+	lda unit_firsts,x
+	sta @i
+@l0:	lda @i
+	jsr header_addr
+	stxy @hdr
+	ldx @unit
+
+	; tag the unit DRIVE if the block is in the drive's address space
+	ldy #BLOCK_SEGMENT_ID
+	LOADB_Y @hdr
+	cmp #SEG_DRIVE
+	bne :+
+	lda unit_flags,x
+	ora #UNIT_DRIVE
+	sta unit_flags,x
+
+:	; take the unit's file ID from its first block if none was given
+	lda unit_files,x
+	cmp #UNIT_NO_FILE
+	bne :+
+	ldy #BLOCK_FILE_ID
+	LOADB_Y @hdr
+	sta unit_files,x
+
+:	inc @i
+	lda @i
+	cmp numblocks
+	bcc @l0
+	rts
+
+@drop:	dec numunits
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; UNLOAD UNIT
+; Removes a unit's blocks and line programs from the debug info.  The blocks
+; and line programs after it are moved down to close the gap
+; IN:
+;   - .A: index of the unit to unload
+; OUT:
+;   - .A: error code (if .C is set)
+;   - .C: set if there is no such unit
+.proc unload_unit
+@src=r0
+@dst=r2
+@stop=r4
+@gap=r6
+@hdr=r8
+@cnt=ra
+@unit=rb
+@first=rc
+@n=rd
+	jsr close_unit
+	cmp numunits
+	bcc :+
+	RETURN_ERR ERR_UNKNOWN_UNIT
+
+:	sta @unit
+	tax
+	lda unit_counts,x
+	sta @cnt
+	lda unit_firsts,x
+	sta @first
+
+	; get start of the unit's line program (progstart of its first block)
+	jsr header_addr
+	stxy @hdr
+	ldy #BLOCK_LINE_PROG+1
+	jsr load_hdr_word
+	stxy @dst
+
+	; get end of the unit's line program (progstop of its last block)
+	lda @first
+	clc
+	adc @cnt
+	sbc #$00		; .C is clear: last = first + count - 1
+	jsr header_addr
+	stxy @hdr
+	ldy #BLOCK_PROG_STOP_ADDR+1
+	jsr load_hdr_word
+	stxy @src
+
+	; gap = progstop(last) - progstart(first)
+	sub16 @dst
+	stxy @gap
+
+	; move line programs after the unit down by the gap; freeptr -= gap
+	ldxy freeptr
+	stxy @stop
+	jsr move_down
+	ldxy @dst
+	stxy freeptr
+
+	; move headers after the unit down by the unit's block count
+	lda numblocks
+	jsr header_addr
+	stxy @stop
+	lda @first
+	jsr header_addr
+	stxy @dst
+	lda @first
+	clc
+	adc @cnt
+	jsr header_addr
+	stxy @src
+	jsr move_down
+
+	; numblocks -= count
+	lda numblocks
+	sec
+	sbc @cnt
+	sta numblocks
+
+	; subtract gap from line program addresses of the moved headers
+	;sec
+	sbc @first		; number of moved headers
+	beq @units
+	sta @n
+	lda @first
+	jsr header_addr
+	stxy @hdr
+@fix:	ldy #BLOCK_LINE_PROG
+@fixw:	LOADB_Y @hdr
+	sec
+	sbc @gap
+	STOREB_Y @hdr
+	iny
+	LOADB_Y @hdr
+	sbc @gap+1
+	STOREB_Y @hdr
+	iny
+	cpy #BLOCK_PROG_STOP_ADDR+2
+	bne @fixw
+	jsr next_header
+	dec @n
+	bne @fix
+
+@units:	; shift later units down one entry, moving their first blocks back
+	ldx @unit
+@shift:	inx
+	cpx numunits
+	bcs @shifted
+	lda unit_files,x
+	sta unit_files-1,x
+	lda unit_counts,x
+	sta unit_counts-1,x
+	lda unit_flags,x
+	sta unit_flags-1,x
+	lda unit_firsts,x
+	sec
+	sbc @cnt
+	sta unit_firsts-1,x
+	bcs @shift		; branch always (no borrow)
+
+@shifted:
+	dec numunits
+
+	; close any open block (its header may have moved)
+	lda #$00
+	sta block_open
+	RETURN_OK
+.endproc
+
+;*******************************************************************************
+; GET UNIT
+; Returns the file, flags, and address range of the given unit
+; IN:
+;   - .A: index of the unit to get
+; OUT:
+;   - .A: the unit's global file ID
+;   - .X: the unit's flags
+;   - r0: lowest start address of the unit's blocks
+;   - r2: highest stop address of the unit's blocks
+;   - .C: set if there is no such unit
+.proc get_unit
+@start=r0
+@stop=r2
+@cnt=r6
+@unit=r7
+@hdr=r8
+	jsr close_unit
+	cmp numunits
+	bcs @done
+	sta @unit
+	tax
+	lda unit_counts,x
+	sta @cnt
+	lda unit_firsts,x
+	jsr header_addr
+	stxy @hdr
+
+	; init range to empty ([$ffff, $0000])
+	lda #$ff
+	sta @start
+	sta @start+1
+	lda #$00
+	sta @stop
+	sta @stop+1
+
+	lda @cnt
+	beq @ret
+
+	; start = min(start, block start)
+@l0:	ldy #BLOCK_START_ADDR+1
+	jsr load_hdr_word
+	cmpw @start
+	bcs :+
+	stxy @start
+
+:	; stop = max(stop, block stop)
+	ldy #BLOCK_STOP_ADDR+1
+	jsr load_hdr_word
+	cmpw @stop
+	bcc :+
+	stxy @stop
+
+:	jsr next_header
+	dec @cnt
+	bne @l0
+
+@ret:	ldy @unit
+	ldx unit_flags,y
+	lda unit_files,y
+	clc
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; FIND UNIT
+; Returns the newest unit for the given file
+; IN:
+;   - .A: global file ID of the unit's top-level file
+; OUT:
+;   - .A: index of the unit
+;   - .C: set if no unit has the file ID
+.proc find_unit
+	jsr close_unit
+	ldx numunits
+@l0:	dex
+	bmi @none
+	cmp unit_files,x
+	bne @l0
+	txa
+	RETURN_OK
+@none:	sec
+	rts
+.endproc
+
+;*******************************************************************************
+; LOAD HEADER WORD
+; Reads a word from the block header at r8
+; IN:
+;   - r8: address of the block header
+;   - .Y: offset of the word's MSB
+; OUT:
+;   - .XY: the word that was read
+.proc load_hdr_word
+@hdr=r8
+	LOADB_Y @hdr
+	pha
+	dey
+	LOADB_Y @hdr
+	tax
+	pla
+	tay
+	rts
+.endproc
+
+;*******************************************************************************
+; NEXT HEADER
+; Advances the block header pointer to the next block's header
+; IN:
+;   - r8: address of the block header
+; OUT:
+;   - r8: address of the next block header
+.proc next_header
+@hdr=r8
+	lda @hdr
+	clc
+	adc #SIZEOF_BLOCK_HEADER
+	sta @hdr
+	bcc :+
+	inc @hdr+1
+:	rts
+.endproc
+
+;*******************************************************************************
+; MOVE DOWN
+; Copies the debug info bytes in [r0, r4) down to r2 (r2 < r0)
+; IN:
+;   - r0: source address
+;   - r2: destination address
+;   - r4: end of the source (exclusive)
+; OUT:
+;   - r2: end of the copied bytes at the destination
+.proc move_down
+@src=r0
+@dst=r2
+@stop=r4
+	ldy #$00
+
+	; stop when src >= stop
+@l0:	lda @src
+	cmp @stop
+	lda @src+1
+	sbc @stop+1
+	bcs @done
+
+	LOADB_Y @src
+	STOREB_Y @dst
+	incw @src
+	incw @dst
+	bcc @l0			; branch always
+@done:	rts
+.endproc
+
+;*******************************************************************************
 ; SET SEG ID
-; Sets the active segment-id to the given ID
+; Sets the active segment-id to the given ID.  Inside the drive address space
+; (.DRIVE), SEG_ABS is replaced with SEG_DRIVE
 ; IN:
 ;   - .A: the SEGMENT id to set for the block
 .proc set_seg_id
-	sta seg_id
+	cmp #SEG_ABS
+	bne @set
+	ldx drivescope
+	beq @set
+	lda #SEG_DRIVE
+@set:	sta seg_id
 	rts
+.endproc
+
+;*******************************************************************************
+; DIRECTIVE
+; Executes the .DRIVE or .ENDDRIVE directive, which starts or ends the drive
+; address space.  .DRIVE takes an optional address that the code runs at in
+; the drive (as with .RORG).  .ENDDRIVE moves the virtual PC back to the host
+; address that follows the drive code
+; IN:
+;   - .A:       0 for .DRIVE, 1 for .ENDDRIVE
+;   - zp::line: the directive's operand
+; OUT:
+;   - .A: ASM_DIRECTIVE or error code
+;   - .C: set on error
+.proc directive
+@pc=drive_newpc
+	sta pending
+	cmp #$00
+	bne @chkverify
+
+	; .DRIVE: the PC is unchanged unless an address is given
+	ldxy zp::virtualpc
+	stxy @pc
+
+	; evaluate .DRIVE's address (if given)
+	ldy #$00
+	lda (zp::line),y
+	beq @chkverify
+	cmp #';'
+	beq @chkverify
+	CALLMAIN expr::eval
+	jcs @badaddr
+	stxy @pc
+	lda expr::kind
+	cmp #VAL_ABS
+	jne @notconst
+
+@chkverify:
+	lda zp::verify
+	jne @done		; only validating, no side effects
+
+	; both directives require an absolute (.ORG) context
+	lda __asm_segmentid
+	cmp #SEG_ABS
+	jne @notabs
+
+	lda pending
+	bne @enddrive
+
+	; .DRIVE: save host PCs and open drive address space
+	lda drivescope
+	lsr
+	jcs @nested
+	ldxy zp::virtualpc
+	stxy drive_vpc
+	ldxy zp::asmresult
+	stxy drive_pc
+	inc drivescope
+	bne @setpc		; branch always
+
+@enddrive:
+	lda drivescope
+	lsr
+	bcc @nodrive
+	dec drivescope
+	jsr record_fragment
+
+	; resume host PC: .DRIVE's PC + size of the drive code
+	sec
+	lda zp::asmresult
+	sbc drive_pc
+	tax
+	lda zp::asmresult+1
+	sbc drive_pc+1
+	tay
+	txa
+	clc
+	adc drive_vpc
+	sta @pc
+	tya
+	adc drive_vpc+1
+	sta @pc+1
+
+@setpc:	; in pass 2, end the block at the old PC
+	jsr is_gen_pass
+	beq :+
+	ldxy zp::virtualpc
+	jsr end_block
+
+:	ldxy @pc
+	stxy zp::virtualpc
+
+	; in pass 2, start a block in new address space at the new PC
+	jsr is_gen_pass
+	beq @done
+	ldxy __asm_linenum
+	stxy srcline
+	lda #SEG_ABS
+	jsr set_seg_id
+	ldxy zp::virtualpc
+	jsr new_block
+	bcs @ret
+
+@done:	lda #ASM_DIRECTIVE
+	RETURN_OK
+
+@notconst:
+	lda #ERR_UNRESOLVABLE_LABEL	; forward reference
+	ldx expr::segment
+	beq @badaddr			; SEG_UNDEF
+	lda #ERR_CANNOT_REDUCE		; relocatable value
+
+@badaddr:
+	; open the scope anyway so that .ENDDRIVE doesn't also fail
+	ldx zp::verify
+	bne @err
+	pha
+	lda drivescope
+	lsr
+	bcs :+			; already open
+	inc drivescope
+:	pla
+@err:	sec
+	rts
+@notabs:
+	RETURN_ERR ERR_DRIVE_NOT_ABSOLUTE
+@nested:
+	RETURN_ERR ERR_NESTED_DRIVE
+@nodrive:
+	RETURN_ERR ERR_ENDDRIVE_WITHOUT_DRIVE
+@ret:	rts
+.endproc
+
+;*******************************************************************************
+; RECORD FRAGMENT
+; In pass 2, records where the drive code that .ENDDRIVE ends is stored in the
+; host's memory, so that the drive's copy can be verified against it
+; IN:
+;   - drive_newpc: the drive address the code was assembled for (by .DRIVE)
+.proc record_fragment
+@frag=r0
+	lda zp::pass
+	cmp #$02
+	bne @done
+
+	; drive start, host start, length (asmresult - host start)
+	ldxy drive_newpc
+	stxy @frag
+	ldxy drive_pc
+	stxy @frag+2
+	sec
+	lda zp::asmresult
+	sbc drive_pc
+	sta @frag+4
+	lda zp::asmresult+1
+	sbc drive_pc+1
+	sta @frag+5
+	ora @frag+4
+	beq @done		; no drive code
+
+	CALL FINAL_BANK_DRVDBG, drvdbg::add_frag
+@done:	rts
+.endproc
+
+;*******************************************************************************
+; IS GEN PASS
+; Checks if debug info is being generated (pass 2 with debug info enabled)
+; OUT:
+;   - .Z: clear if debug info is being generated
+.proc is_gen_pass
+	lda zp::gendebuginfo
+	beq @done
+	lda zp::pass
+	cmp #$01
+	beq @no
+	lda #$01
+@done:	rts
+@no:	lda #$00
+	rts
+.endproc
+
+;*******************************************************************************
+; DRIVE SPACE
+; Places every block of the current pass in the drive's address space, as if
+; the whole program were inside .DRIVE (for assembling directly to the drive).
+; NOTE: cleared by asm::startpass
+.proc drive_space
+	lda #$80
+	ora drivescope
+	sta drivescope
+	rts
+.endproc
+
+;*******************************************************************************
+; START PASS
+; Resets the drive address space and the lexical scopes for a new pass
+.proc startpass
+	lda #$00
+	sta drivescope
+	JUMP FINAL_BANK_SYMBOLS, lbl::namespace_reset
+.endproc
+
+;*******************************************************************************
+; END PASS
+; Checks that the drive address space and all scopes were closed
+; OUT:
+;   - .A: error code (if .C is set)
+;   - .C: set if a .DRIVE or scope was left unclosed
+.proc endpass
+	lda drivescope
+	lsr
+	bcc :+
+	RETURN_ERR ERR_UNCLOSED_DRIVE
+:	JUMP FINAL_BANK_SYMBOLS, lbl::namespace_check
 .endproc
 
 ;*******************************************************************************
@@ -1563,7 +2356,8 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 
 ;*******************************************************************************
 ; PREPARE FILE MAP
-; Assigns local file IDs to the sources needed by a symbol dump
+; Assigns local file IDs to the sources needed by a symbol dump.  Only the
+; main unit's blocks are scanned
 ; IN:
 ;   - .A: zero for all live symbols or nonzero for resolved symbols
 .proc prepare_file_map
@@ -1573,9 +2367,9 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	pha
 	lda #$00
 	sta numobjfiles
-	ldx numblocks
+	jsr main_blocks
 	beq @symbols
-	stx @cnt
+	sta @cnt
 
 	lda #$00
 	jsr header_addr
@@ -1685,7 +2479,8 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 
 ;*******************************************************************************
 ; DUMP PREPARED
-; Writes debug information with the file map used by the symbol records
+; Writes debug information with the file map used by the symbol records.
+; Only the main unit's blocks and line program are written
 ; IN:
 ;   - output channel: open destination file
 ; OUT:
@@ -1695,17 +2490,18 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 @name=r0
 @dbgi=r2
 @progstart=r4
+@progend=r4		; end of main line program (after the headers)
 @cnt=r6
 	jsr dump_files
 
 ;-------------------------------------------------------------------------------
 ; dump the BLOCK headers
-	; write the number of blocks
-	lda numblocks
+	; write the number of blocks in the main unit
+	jsr main_blocks
 	jsr krn::chrout
 
 	; dump each header
-	tax			; .X = numblocks
+	tax			; .X = number of main blocks
 	jeq @done		; if no BLOCKS, we're done
 	sta @cnt
 
@@ -1765,7 +2561,20 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 ;-------------------------------------------------------------------------------
 ; dump the line program data for the BLOCK
 @progdata:
-	; write all bytes between debuginfo and freeptr
+	; get end of main line program from its last block's header
+	jsr main_blocks
+	sec
+	sbc #$01
+	jsr header_addr
+	stxy @dbgi
+	ldy #BLOCK_PROG_STOP_ADDR
+	LOADB_Y @dbgi
+	sta @progend
+	iny
+	LOADB_Y @dbgi
+	sta @progend+1
+
+	; write all bytes between debuginfo and end of main line program
 	lda #<debuginfo
 	sta @dbgi
 	lda #>debuginfo
@@ -1777,10 +2586,46 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	jsr krn::chrout
 	incw @dbgi
 @chk:	ldxy @dbgi
-	cmpw freeptr
+	cmpw @progend
 	bne :-
 
 @done:	RETURN_OK
+.endproc
+
+;*******************************************************************************
+; MAIN BLOCKS
+; Returns the number of blocks in the main unit (unit 0).  When there is no
+; unit table, every block is implictly part of "main".
+; OUT:
+;   - .A: number of blocks in the main unit (0 if there is no main unit)
+;   - .Z: set if the main unit has no blocks
+.proc main_blocks
+	lda numunits
+	beq @all		; no units: every block is main's
+
+	lda unit_flags
+	and #UNIT_MAIN
+	beq @done		; unit 0 isn't main: no main blocks
+
+	; unit 0's count is final unless it is the open (newest) unit
+	lda unit_open
+	beq @closed
+	ldx numunits
+	dex
+	bne @closed
+
+	; unit 0 is open: count from its first block to the newest
+	lda numblocks
+	sec
+	sbc unit_firsts
+	rts
+
+@closed:
+	lda unit_counts
+	rts
+
+@all:	lda numblocks
+@done:	rts
 .endproc
 
 ;*******************************************************************************
@@ -1943,8 +2788,9 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 ;  - map of global (linker context) segment names to id's
 ;  - map of global (linker context) base addresses for segments
 ; If the relocate flag is clear (absolute load), all existing debug info is
-; replaced by the loaded debug info.  The file table persists in both cases
-; (see initonce); loaded filenames are merged into it.
+; replaced by the loaded debug info, which is recorded as the MAIN unit.
+; The file table persists in both cases (see initonce); loaded filenames are
+; merged into it.
 ; IN:
 ;   - .A: relocate flag: !0=relocate segments, 0=absolute load
 ; OUT:
@@ -1961,10 +2807,24 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 @filemap   = filemap
 	sta @relocate
 	cmp #$00
-	bne :+			; if relocating (linking), append to existing
+	bne @load		; if relocating (linking), append to existing
 	jsr init		; absolute load: replace existing debug info
 
-:	ldxy freeptr
+	; record the loaded blocks as the MAIN unit
+	lda #UNIT_NO_FILE
+	ldx #UNIT_MAIN
+	jsr begin_unit
+	jsr @load
+
+	; close the unit
+	php			; save result
+	pha
+	jsr end_unit
+	pla			; restore result
+	plp
+	rts
+
+@load:	ldxy freeptr
 	stxy @progstart
 
 	jsr load_files
@@ -2038,9 +2898,10 @@ BANKED_SEG "DEBUGINFO_CODE", FINAL_BANK_DEBUG	; banked implementation begins her
 	lda @relocate
 	beq @relocate_done
 
+	; if SEG_DRIVE ($fe) or SEG_ABS ($ff), no relocation will be applied
 	lda seg_id
-	cmp #SEG_ABS
-	beq @relocate_done
+	cmp #SEG_DRIVE
+	bcs @relocate_done
 
 	; get the address of the object-local fragment we're dealing with
 	CALL FINAL_BANK_LINKER, obj::fragment_run

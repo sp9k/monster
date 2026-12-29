@@ -131,6 +131,7 @@ SIZEOF_LABEL           = 12
 SIZEOF_LABEL_LIST_NODE = 4
 
 SEG_ABS = $ff
+SEG_DRIVE = $fe	; debug-info blocks only (see labels.inc)
 SEG_FLOAT = $7e
 SEG_FLOAT_PACKED = $7d
 
@@ -139,6 +140,7 @@ SEG_FLOAT_PACKED = $7d
 .export __label_add
 .export __label_find
 .export __label_by_addr
+.export __label_by_addr_nth
 .export __label_by_id
 .export __label_dump
 .export __label_isvalid
@@ -175,6 +177,7 @@ __label_clr:               LBLJUMP clr
 __label_add:               LBLJUMP add
 __label_find:              LBLJUMP find
 __label_by_addr:           LBLJUMP by_addr
+__label_by_addr_nth:       LBLJUMP by_addr_nth
 __label_by_id:             LBLJUMP by_id
 __label_isvalid:           LBLJUMP is_valid
 __label_get_name:          LBLJUMP get_name
@@ -245,6 +248,7 @@ namespace_kinds:   .res MAX_NAMESPACES
 namespace_anchors: .res MAX_NAMESPACES
 located_lo:    .res MAX_FILES
 located_hi:    .res MAX_FILES
+addr_skip:     .byte 0	; exact matches left for BY ADDR NTH to skip
 .export anon_addrs
 anon_addrs: .res MAX_ANON*2
 .assert * <= $4000, error, "symbol metadata must fit below the paging window"
@@ -2304,10 +2308,27 @@ __label_find_exact = find_exact
 ;         the one provided.
 ;  - .C: set if no EXACT match for the label is found
 .proc by_addr
+	lda #$00
+	; fall through to by_addr_nth
+.endproc
+
+;*******************************************************************************
+; BY ADDR NTH
+; Returns the nth of the labels at exactly the given address (counting from 0)
+; or, if there is no label at the address, the closest one below it
+; IN:
+;  - .A:  n
+;  - .XY: the label address to get the name of
+; OUT:
+;  - .XY: the ID of the label (nth exact match or closest one at address less
+;         than the one provided)
+;  - .C: set if fewer than n+1 labels are at exactly the address
+.proc by_addr_nth
 @target = r6
 @low = rc
 @high = re
 @mid = zp::tmp10
+	sta addr_skip
 	jsr ensure_index
 	stxy @target
 	ldxy #label_addresses_sorted
@@ -2405,7 +2426,13 @@ __label_find_exact = find_exact
 	beq @exact
 	sec
 	rts
-@exact:	clc
+
+	; continue to the next label at the address until n are skipped
+@exact:	lda addr_skip
+	beq @ok
+	dec addr_skip
+	jmp @previous
+@ok:	clc
 	rts
 @none:	ldxy #$ffff
 	RETURN_ERR ERR_LABEL_UNDEFINED

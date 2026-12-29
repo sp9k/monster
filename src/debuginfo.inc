@@ -25,6 +25,12 @@
 .import __debuginfo_top
 .import __debug_prepare_files, __debug_dump_files, __debug_load_files
 .import __debug_local_file, __debug_global_file
+.import __debug_directive, __debug_startpass, __debug_endpass
+.import __debug_drive_space
+.import __debug_addr2line_drive, __debug_line2addr_drive
+.import __debug_drive_has_line
+.import __debug_begin_unit, __debug_end_unit, __debug_unload_unit
+.import __debug_get_unit, __debug_find_unit, __debug_init_main
 
 BLOCK_START_ADDR     = 0
 BLOCK_STOP_ADDR      = 2
@@ -35,6 +41,12 @@ BLOCK_SEGMENT_ID     = 9
 BLOCK_LINE_PROG      = 10
 BLOCK_PROG_STOP_ADDR = 12
 SIZEOF_BLOCK_HEADER  = 14
+
+; debug-info units (see debug-units-plan.md)
+MAX_UNITS    = 16
+UNIT_MAIN    = $01	; unit 0 from a full assembly/link/load
+UNIT_DRIVE   = $02	; unit has at least one SEG_DRIVE block
+UNIT_NO_FILE = $ff	; begin_unit: take file ID from unit's first block
 
 .import __debug_prepare_object_files, __debug_dump_prepared
 .scope dbgi
@@ -53,6 +65,25 @@ SIZEOF_BLOCK_HEADER  = 14
 	loadfiles    = __debug_load_files
 	localfile    = __debug_local_file
 	globalfile   = __debug_global_file
+
+	; drive address space (.DRIVE/.ENDDRIVE).  Direct entries in
+	; FINAL_BANK_DEBUG (use CALL/JUMP FINAL_BANK_DEBUG, not CALLMAIN)
+	directive       = __debug_directive
+	startpass       = __debug_startpass
+	endpass         = __debug_endpass
+	drive_space     = __debug_drive_space
+	addr2line_drive = __debug_addr2line_drive
+	line2addr_drive = __debug_line2addr_drive
+	drive_has_line  = __debug_drive_has_line
+
+	; debug-info units.  Direct entries in FINAL_BANK_DEBUG
+	; (use CALL/JUMP FINAL_BANK_DEBUG, not CALLMAIN)
+	begin_unit      = __debug_begin_unit
+	init_main       = __debug_init_main
+	end_unit        = __debug_end_unit
+	unload_unit     = __debug_unload_unit
+	get_unit        = __debug_get_unit
+	find_unit       = __debug_find_unit
 	addr2line    = __debug_addr2line
 	dump         = __debuginfo_dump
 	endblock     = __debug_end_block

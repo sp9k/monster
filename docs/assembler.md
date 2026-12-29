@@ -403,6 +403,37 @@ cury    .db 0
 **Behavior:** Defines a sequence of five-byte CBM floating-point values.
 See [CBM floating-point support](floating-point.md) for details and examples.
 
+#### .DRIVE
+
+**Syntax:** `.DRIVE [expression]`
+
+**Behavior:**  Begins a "DRIVE" segment between this declaration and the
+matching `.ENDDRIVE` directive. The code declared after this is intended to
+be run on the disk drive's CPU, and the debugger will assume this is the case.
+
+
+````{example}
+```
+    .org $1400
+    ...
+drvcode:
+    .drive $0500
+    ; code that runs in the drive at $0500
+    lda #$08
+    sta $1c00
+    rts
+    .enddrive
+```
+````
+
+**Constraints:**
+
+- `.DRIVE` segments must have an absolute address; they can't be used in a
+  relocatable `.SEG`.
+- `.DRIVE` blocks can't be nested
+
+**Related:** [.ENDDRIVE](#enddrive)
+
 #### .DW
 
 **Syntax:** `.DW expression [, expression ...]`
@@ -433,6 +464,14 @@ contents of the "else" block are assembled.
 .endif
 ```
 ````
+
+#### .ENDDRIVE
+
+**Syntax:** `.ENDDRIVE`
+
+**Behavior:** Ends an open `.DRIVE` block.
+
+**Related:** [.DRIVE](#drive)
 
 #### .ENDIF
 

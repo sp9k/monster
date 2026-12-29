@@ -41,6 +41,7 @@
 .import __debug_swap_out
 .import __debug_trace
 .import __debug_update_pc_view
+.import __debug_update_line_view
 .import __debug_swap_user_mem
 .import __debug_setbrkataddr
 .import __debug_enable_expansion
@@ -85,4 +86,5 @@
 	swapusermem          = __debug_swap_user_mem
 	trace                = __debug_trace
 	update_pc_view       = __debug_update_pc_view
+	update_line_view     = __debug_update_line_view
 .endscope

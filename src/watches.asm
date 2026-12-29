@@ -66,12 +66,14 @@ __watches_watches_stophi:    .res MAX_WATCHPOINTS ; end address of watch range
 
 .export __watches_num
 .export __watches_watch_flags
+.export __watches_watch_vals
+.export __watches_watches_stoplo
+.export __watches_watches_stophi
 
 .CODE
 ;*******************************************************************************
 ; MAIN-bank entry points
-; NOTE: MARK (and its helpers) are kept in CODE as the simulator calls it per
-; traced instruction.
+; NOTE: the simulator marks triggered watches itself (see sim6502.asm)
 .export __watches_init
 .export __watches_edit
 .export __watches_add
@@ -113,107 +115,6 @@ menu:
 .word ui::render_watch		; get line handler
 .word __watches_num		; # of watches pointer
 .POPSEG
-
-;*******************************************************************************
-; IN RANGE
-; Checks if the given address is in the range of the given watch
-; IN:
-;  - .XY: the address to check
-;  - .A:  the ID of the watch to check
-; OUT:
-;  - .Z: set if the given address IS within the given watch's range
-.proc in_range
-@addr=r0
-@watchstart=r2
-@watchstop=r4
-	stxy @addr
-	tax
-@chklo:
-	lda @addr+1
-	cmp __watches_watcheshi,x
-	bcc @no 		; if MSB < addr's, not in range of this watch
-	beq :+
-	bcs @chkstop		; if MSB > addr's, addr is above low bound
-
-:	lda @addr
-	cmp __watches_watcheslo,x
-	bcc @no			; if MSB == addr's and LSB > addr's, try next
-
-@chkstop:
-	lda @addr+1
-	cmp __watches_watches_stophi,x
-	bcc @yes
-	beq :+
-	bcs @no			; if MSB > addr, not in range of this watch
-:	lda @addr
-	cmp __watches_watches_stoplo,x ; if LSB <= addr, addr is in range
-	beq @yes
-	bcc @yes
-@no:	sec
-	rts
-@yes:	RETURN_OK
-.endproc
-
-;*******************************************************************************
-; MARK
-; Marks the watch(es) for the given address (if there is one) as DIRTY. Even if
-; its value has not changed.
-; If there is no watch at the given address, sets the "previous" value for that
-; watch to the current value
-; IN:
-;  - .XY: the address to mark dirty (if a watch exists for it)
-;  - .A:  the mode to mark dirty: WATCH_LOAD, WATCH_STORE, or WATCH_LOAD_STORE
-; OUT:
-;  - .A: the first watch that matched the criteria to activate the trigger
-;  - .C: set if the given address was being watched by at least 1 watch
-.export __watches_mark
-.proc __watches_mark
-@cnt=r6
-@addr=r7
-@found=r9
-@mode=ra
-@match=rb
-@val=rc
-	sta @mode
-
-	lda #$00
-	sta @found
-
-	stxy @addr
-	; get the new value for the watch's address
-	jsr vmem::load
-	sta @val
-
-	ldx __watches_num
-	beq @done
-	dex
-	stx @cnt
-
-@l0:	lda @cnt
-	ldxy @addr
-	jsr in_range		; is the address in range for this watch?
-	ldx @cnt
-	bcs @next
-
-	lda @mode
-	and __watches_watch_flags,x
-	beq @next			; if different mode, skip
-
-	lda #WATCH_DIRTY
-	ora __watches_watch_flags,x
-	sta __watches_watch_flags,x	; mark this watchpoint as DIRTY
-	lda @val
-	sta __watches_watch_vals,x
-	inc @found
-	stx @match
-
-@next:	dec @cnt
-	bpl @l0
-@done:	ldx @found
-	cpx #$01		; set .C if @found >= 1
-	lda @match
-	rts
-.endproc
 
 ;*******************************************************************************
 ; GETWATCH

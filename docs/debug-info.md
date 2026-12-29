@@ -8,6 +8,7 @@ Debug information is stored in a few tables as described below. At a high level,
   - FILE TABLE: maps file IDs to their filenames
   - BLOCKS: stores ranges of addresses and lines for blocks of code
   - LINE PROGRAMS: state machine that resolves addresses and line numbers when executed
+  - UNITS: groups the BLOCKS produced by each assembly
 
 ## File table
 The FILE TABLE maps filenames to an implicit ID, which is the index of a given filename in this table.
@@ -46,6 +47,11 @@ BLOCKS that begin with a `.ORG` directive, will contain the SEC\_ABS ($ff) segme
 means their addresses are absolute (not relative to any SEGMENT).  The linker will look up the link-time
 addresses for all SEGMENTS and transform the addresses in the header to absolute ones.
 
+BLOCKS assembled between `.DRIVE` and `.ENDDRIVE` use the SEG\_DRIVE ($fe) segment id.
+Their addresses are absolute as with `SEG_ABS` blocks, but they represent addresses in the disk
+drive's memory.  The `dbgi::addr2line_drive`, and `dbgi::line2addr_drive` routines are used to
+look up these drive-based mappings.
+
 The _top address_ for a BLOCK is the last address in the block + 1.
 In other words, the range represented starts at the base address (inclusive)
 and ends at the top address (exclusive): `[base, top)`.
@@ -57,8 +63,9 @@ BLOCK is created.
 In the assembler, the pseudo-ops that force the creation of a block are:
 
   - including a file (`.INC`)
-  - setting the address (`.ORG`)
+  - setting the address (`.ORG`, `.RORG`)
   - creating/activating a SEGMENT (`.SEG`, `.SEGZP`)
+  - entering or leaving the drive's address space (`.DRIVE`, `.ENDDRIVE`)
 
 ## Line program
 The line program facilitates compact mapping of line numbers to addresses.
@@ -158,10 +165,50 @@ The flow for generating debug information is:
  2. add lines: instructions are added to the line program for the active block to produce a program capable of resolving the addresses and lines for each CPU instruction.
  3. end block: the most recently defined BLOCK is closed
 
+## Units
+
+A **UNIT** is a structure containing all BLOCKs produced by one assembly.
+
+Debug information may hold several _units_ at once. Doing a full assembly will clear all debug information.
+The "main" _unit_ is the result of this "full" assembly initiated from the editor, while assembling files from
+the monitor (`a address "file"`) creates additional units.
+  - UNIT 0 (main): this is the primary unit and is the result of a full assembly from the editor, a
+    link operation, or a program loaded with its debug information.
+  - UNIT 1..n (monitor units): created per file for each assembly from the monitor. These units are
+    named based on the file they were assembled from, and are automatically unloaded/recreated
+    if the file of the same name is reassembled.
+
+Assemblies only append BLOCKS, so a unit always represents a contiguous group of BLOCKS. Each BLOCK's
+line programs are contiguous as well.  The unit table records, for each unit:
+
+| FIELD        | SIZE  | DESCRIPTION
+|--------------|-------|-----------------------------------------------------------------
+| file id      |  1    | (global) file ID of the unit's top-level file
+| first block  |  1    | index of the unit's first BLOCK
+| block count  |  1    | number of BLOCKS in the unit
+| flags        |  1    | MAIN (unit 0 from a full assembly/link/load), DRIVE (has a SEG\_DRIVE BLOCK)
+
+Up to 16 units may be defined at one time.
+
+The flow from the previous section is wrapped by a unit:
+
+ 1. begin unit (`dbgi::begin_unit`): the unit's first block is the current number of BLOCKS
+ 2. the assembly begins and ends its BLOCKS as usual
+ 3. end unit (`dbgi::end_unit`): the block count is recorded.  A unit with no BLOCKS is dropped
+
+When a UNIT is "unloaded" (`dbgi::unload_unit`, the monitor's `unload` command) debug information
+is compacted into the area freed by the unload.
+
+Saving a program or writing an object file writes only the main unit's debug information
+(its BLOCKS and line programs).  If there is no main unit, no BLOCKS are written.
+
 ---
 
 ## Using debug information
 Once debug information is generated, its primary function is to map lines to addresses and vice versa.
+
+Both lookups search the BLOCKS newest-first.  Where units overlap (e.g. a file assembled from
+the monitor over part of the main program), the most recent assembly wins.
 
 ### Mapping address to line
 

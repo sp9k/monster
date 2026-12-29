@@ -535,6 +535,8 @@ DIRECTIVE_ENDSCOPE
 DIRECTIVE_PROC
 DIRECTIVE_ENDPROC
 DIRECTIVE_SET
+DIRECTIVE_DRIVE
+DIRECTIVE_ENDDRIVE
 .endenum
 
 NUM_MONITOR_DIRECTIVES = DIRECTIVE_LOCAL+1
@@ -573,6 +575,8 @@ directives:
 	.byte "proc",0
 	.byte "endproc",0
 	.byte "set",0
+	.byte "drive",0
+	.byte "enddrive",0
 directives_len=*-directives
 .assert directives_len <= $ff, error, "directive names exceed byte index"
 
@@ -586,7 +590,7 @@ directives_len=*-directives
 	export, directive_seg, directive_segzp, directive_bss, \
 	directive_bsszp, importzp, directive_pushseg, directive_popseg, \
 	directive_scope, directive_endscope, directive_proc, directive_endproc, \
-	directive_set
+	directive_set, directive_drive, directive_enddrive
 .linecont -
 
 .pushseg
@@ -826,7 +830,8 @@ BANKED_CODE "ASMBANK"
 	sta __asm_segmentid
 	sta __asm_segtype	; reset segment type (TYPE_UNDEF) for the pass
 
-	CALL FINAL_BANK_SYMBOLS, lbl::namespace_reset
+	; reset lexical scopes and drive address space
+	CALL FINAL_BANK_DEBUG, dbgi::startpass
 
 	; ignore whitespace in expressions
 	CALL FINAL_BANK_EXPR, expr::end_on_ws
@@ -853,7 +858,8 @@ BANKED_CODE "ASMBANK"
 ;*******************************************************************************
 ; END PASS
 ; Validates the assembly state at the end of a pass.
-; Returns an error if a .IF block or a .MAC/.REP context was left unclosed.
+; Returns an error if a .IF, .DRIVE, or lexical scope block or a .MAC/.REP
+; context was left unclosed.
 ; OUT:
 ;   - .A: the error code (if .C is set)
 ;   - .C: set if a block was left unterminated
@@ -865,7 +871,7 @@ BANKED_CODE "ASMBANK"
 :	lda ctx::active		; all .MAC/.REP blocks closed?
 	beq :+
 	RETURN_ERR ERR_UNCLOSED_CTX
-:	JUMP FINAL_BANK_SYMBOLS, lbl::namespace_check
+:	JUMP FINAL_BANK_DEBUG, dbgi::endpass
 .endproc
 
 ;*******************************************************************************
@@ -3362,6 +3368,31 @@ include_entry:
 	lda #$01
 	sta pcset
 	rts
+.endproc
+
+;*******************************************************************************
+; DIRECTIVE DRIVE
+; Handles the .DRIVE directive, which starts the drive address space
+; OUT:
+;   - .A: ASM_DIRECTIVE or error code
+;   - .C: set on error
+.proc directive_drive
+	lda #$00
+	.byte $2c		; skip .ENDDRIVE's LDA
+
+	; fall through to directive_enddrive's JUMP
+.endproc
+
+;*******************************************************************************
+; DIRECTIVE ENDDRIVE
+; Handles the .ENDDRIVE directive, which ends the drive address space.
+; DIRECTIVE_DRIVE skips the LDA below to share the JUMP
+; OUT:
+;   - .A: ASM_DIRECTIVE or error code
+;   - .C: set on error
+.proc directive_enddrive
+	lda #$01
+	JUMP FINAL_BANK_DEBUG, dbgi::directive
 .endproc
 
 ;*******************************************************************************

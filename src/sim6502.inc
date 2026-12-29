@@ -1,4 +1,5 @@
 .import __sim_affected
+.import __sim_drive_step
 .import __sim_illegal
 .import __sim_next_pc
 .import __sim_step
@@ -30,8 +31,15 @@
 .import __sim_via2
 .import __sim_vital_addr_clobbered
 
+;*******************************************************************************
+; SIM IO
+; Returned by sim::drive_step for an instruction that accesses
+; the drive's I/O (not executed)
+SIM_IO = $ff
+
 .scope sim
 	affected         = __sim_affected
+	drive_step       = __sim_drive_step
 	at_brk           = __sim_at_brk
 	flush_vias       = __sim_flush_vias
 	init             = __sim_init

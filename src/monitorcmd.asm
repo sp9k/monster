@@ -19,6 +19,7 @@
 .include "debug.inc"
 .include "debuginfo.inc"
 .include "drivemem.inc"
+.include "drvdbg.inc"
 .include "edit.inc"
 .include "errlog.inc"
 .include "errors.inc"
@@ -82,6 +83,7 @@ assembly_context:         .byte 0
 
 row_bytes:      .byte $00	; bytes per memory display row
 memformat_type: .byte MEM_FORMAT_DEFAULT
+labels_off:     .byte 0		; !0 if disassembly doesn't show label lines
 
 ;*******************************************************************************
 ; INCADDR
@@ -191,7 +193,16 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 
 :	jsr process_ws
 @run:	ldx @cnt
-	lda commandslo,x
+
+	; in DRIVE mode, drvdbg handles the first NUM_DRIVE_CMDS commands
+	lda memory_mode
+	cmp #MON_MODE_DRIVE
+	bne @host
+	cpx #NUM_DRIVE_CMDS
+	txa			; .A = DRV_CMD_* ID
+	jcc drive_cmd
+
+@host:	lda commandslo,x
 	sta zp::jmpvec
 	lda commandshi,x
 	sta zp::jmpvec+1
@@ -462,7 +473,16 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	bcs @ret
 	stxy @line
 
-	; resolve the line to its address
+	; in DRIVE mode, the line's drive address gets a drive breakpoint
+	lda memory_mode
+	cmp #MON_MODE_DRIVE
+	bne @host
+	lda @fileid
+	CALL FINAL_BANK_DEBUG, dbgi::line2addr_drive
+	bcs @ret
+	JUMP FINAL_BANK_DRVDBG, drvdbg::add_bp
+
+@host:	; resolve the line to its address
 	lda @fileid
 	CALLMAIN dbgi::line2addr
 	bcs @ret
@@ -924,20 +944,15 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ;*******************************************************************************
 ; GOTO
 ; Sets the program counter to the given value (or the current PC if none is
-; given) and runs the program.  In drive mode, executes the code at the
-; given (required) address in the drive with M-E
+; given) and runs the program.  In drive mode, drvdbg handles this command
 ; Example:
 ;  `g $1234`
 ; IN:
-;   - zp::line: the address expression (optional unless in drive mode)
+;   - zp::line: the address expression (optional)
 ; OUT:
 ;   - .A: error code on failure
 ;   - .C: set on error
 .proc goto
-	lda memory_mode
-	cmp #MON_MODE_DRIVE
-	beq @drive
-
 	lda (zp::line),y
 	beq :+				; if no argument given, skip setting PC
 
@@ -948,16 +963,259 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 :	CALLMAIN run::go
 
 @done:	rts
+.endproc
 
-@drive:	; execute code in the drive at the required address
+;*******************************************************************************
+; DRIVE CMD
+; Evaluates the (optional) argument of a command that debugs the drive's
+; program and passes the command to drvdbg.  If the program stopped, the
+; instruction it stopped at is shown
+; IN:
+;   - .A:       command's DRV_CMD_* ID
+;   - zp::line: command's argument (optional)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc drive_cmd
+@val=zp::debuggertmp
+	pha
+	ldy #$00
 	lda (zp::line),y
-	beq @noaddr
-	jsr eval
-	bcs @done
-	jsr mon::begin_io
-	JUMP FINAL_BANK_DRIVEMEM, drivemem::exec
+	beq @noarg
 
-@noaddr:
+	pla
+	pha
+	cmp #DRV_CMD_DEBUG
+	bne @eval
+
+	; "debug page [page]" shows or sets the RAM debugger's page
+	ldx #word_page-words
+	jsr skip_word
+	bcs @word
+	pla
+	lda #DRV_CMD_PAGE
+	pha
+	lda (zp::line),y
+	beq @noarg
+	bne @eval		; branch always
+
+	; other "debug" arguments are words: pass the address of their text
+@word:	ldxy zp::line
+	pla
+	ora #DRV_CMD_ARG
+	bne @call		; branch always
+
+	; evaluate the argument and make sure nothing follows it
+@eval:	jsr eval
+	bcs @pop
+	stxy @val
+	jsr eat_whitespace
+	lda (zp::line),y
+	bne @bad
+	ldxy @val
+	pla
+	ora #DRV_CMD_ARG
+	bne @call		; branch always
+
+@noarg:	pla
+@call:	CALL FINAL_BANK_DRVDBG, drvdbg::command
+	bcs @ret
+	ora #$00
+	beq @ret		; .C clear
+
+	; follow the PC in the source view
+	stxy __dbgcmd_default_addr
+	jsr mon::update_drive_view
+
+	; show the instruction at the PC (now the default address)
+	lda #$00
+	sta __dbgcmd_default_addr+2
+	lda #$01
+	jmp disasm_n
+
+@bad:	lda #ERR_UNEXPECTED_CHAR
+	sec
+@pop:	tax
+	pla
+	txa
+@ret:	rts
+.endproc
+
+;*******************************************************************************
+; SKIP WORD
+; Checks if the text at zp::line begins with the given word (in any case)
+; and, if so, moves zp::line past it and the whitespace that follows it
+; IN:
+;   - .X:       offset of the 0-terminated word in words
+;   - zp::line: the text to check
+; OUT:
+;   - zp::line: the text after the word and its whitespace (if it matched)
+;   - .Y:       0
+;   - .C:       set if the text doesn't begin with the word
+.proc skip_word
+	ldy #$00
+@l0:	lda words,x
+	beq @end
+	lda (zp::line),y
+	cmp #$61		; fold lowercase letters to uppercase
+	bcc :+
+	and #$df
+:	cmp words,x
+	bne @no
+	inx
+	iny
+	bne @l0
+
+	; the word must end the text or be followed by whitespace
+@end:	lda (zp::line),y
+	beq @yes
+	jsr is_whitespace
+	bne @no
+
+	; move past the word and the whitespace after it
+@yes:	tya
+	clc
+	adc zp::line
+	sta zp::line
+	bcc :+
+	inc zp::line+1
+:	clc
+	jmp eat_whitespace
+
+@no:	ldy #$00
+	sec
+	rts
+.endproc
+
+;*******************************************************************************
+; WORDS
+; Words matched by SKIP WORD
+words:
+word_page: .byte "page",0
+word_on:   .byte "on",0
+word_off:  .byte "off",0
+
+;*******************************************************************************
+; LABEL LINES
+; labels [on|off]
+; Shows whether disassembly shows label lines, or turns them on or off
+; IN:
+;   - zp::line: "on", "off", or nothing
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc label_lines
+@buf=mem::linebuffer2
+	ldy #$00
+	lda (zp::line),y
+	beq @show
+
+	; get the new setting (0: on, 1: off)
+	ldx #word_on-words
+	jsr skip_word
+	ldx #$00
+	bcc @set
+	ldx #word_off-words
+	jsr skip_word
+	bcs @bad
+	ldx #$01
+
+@set:	lda (zp::line),y
+	bne @bad		; nothing may follow the word
+	stx labels_off
+	RETURN_OK
+@bad:	RETURN_ERR ERR_UNEXPECTED_CHAR
+
+	; copy "labels on" or "labels off" to RAM and print it
+@show:	ldx #$00
+	lda labels_off
+	beq :+
+	ldx #@off-@on
+:	ldy #$00
+@l0:	lda @on,x
+	sta @buf,y
+	inx
+	iny
+	cmp #$00
+	bne @l0
+	ldxy #@buf
+	jmp mon::puts
+
+@on:	.byte "labels on",0
+@off:	.byte "labels off",0
+.endproc
+
+;*******************************************************************************
+; SHOW LABEL
+; Shows "<label>:" if a label is at the given address and label lines are on
+; ("labels on").  In DRIVE mode, only labels defined in drive code (inside
+; .DRIVE blocks) are shown; in VIRTUAL mode, only labels defined outside of it
+; IN:
+;   - .XY: the address
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc show_label
+@id=zp::debuggertmp+4
+@addr=zp::debuggertmp+6
+@name=lbl::namebuffer
+	lda labels_off
+	bne @none		; label lines are turned off
+	lda memory_mode
+	cmp #MON_MODE_EXTENDED
+	beq @none
+	iszero lbl::num
+	beq @none		; no symbols
+	stxy @addr
+
+	; check each label at the address (n on the stack) for one in the
+	; mode's code
+	lda #$00
+@l0:	pha
+	ldxy @addr
+	CALLMAIN lbl::by_addr_nth
+	bcs @pop		; no more labels at exactly this address
+	stxy @id
+	CALLMAIN lbl::get_line
+	CALL FINAL_BANK_DEBUG, dbgi::drive_has_line
+	pla
+	tax
+	lda memory_mode
+	bcs @host
+	cmp #MON_MODE_DRIVE	; drive code's labels are shown in DRIVE mode
+	beq @show
+	bne @next		; branch always
+@host:	cmp #MON_MODE_VIRTUAL	; host code's labels are shown in VIRTUAL mode
+	beq @show
+@next:	inx
+	txa
+	bne @l0
+	beq @none		; branch always
+
+	; "<label>:"
+@show:	ldxy #@name
+	stxy r0
+	ldxy @id
+	CALLMAIN lbl::getname
+	lda #':'
+	sta @name,y
+	lda #$00
+	sta @name+1,y
+	ldxy #@name
+	jmp mon::puts
+
+@pop:	pla
+@none:	clc
+	rts
+.endproc
+
+;*******************************************************************************
+; DRIVE ONLY
+; Handles a command that only exists in DRIVE mode
+; OUT:
+;   - .A: error code
+;   - .C: set
+.proc drive_only
 	RETURN_ERR ERR_INVALID_COMMAND
 .endproc
 
@@ -1189,17 +1447,32 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 ;   - .A: error code on failure
 ;   - .C: set on error
 .proc disasm
-	jsr is_extended_mode
-	bne :+
-	RETURN_ERR ERR_INVALID_COMMAND
-:
+	; default stop address is start address + $10
+	lda #$10
+	; fall through to disasm_n
+.endproc
+
+;*******************************************************************************
+; DISASM N
+; Disassembles from the given expression, or the given number of bytes
+; from the default address if no expression is given
+; IN:
+;   - .A:       the default number of bytes to disassemble
+;   - zp::line: the address range (optional)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc disasm_n
 @addr=zp::debuggertmp
 @stopaddr=zp::debuggertmp+2
 @buff=mem::spare+40
-	; default stop address is start address + $10
-	lda #$10
+	tax
+	jsr is_extended_mode
+	bne :+
+	RETURN_ERR ERR_INVALID_COMMAND
+:	txa
 	jsr get_range_or_default
-	bcs @ret
+	jcs @ret
 
 @l0:	cmpaddr @addr, addr_hi, @stopaddr, stop_hi
 	bcs @done
@@ -1209,6 +1482,9 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 
 	lda mon::int
 	bne @done			; SIGINT, quit
+	ldxy @addr
+	jsr show_label
+	bcs @ret
 	jsr load_instruction
 	bcs @ret
 	ldxy #@buff
@@ -1598,18 +1874,16 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 .endproc
 
 ;*******************************************************************************
-; ASSEMBLE FILE
-; Runs both assembly passes on the contents of the given file, starting at the
-; provided address
+; PARSE FILENAME
+; Copies the quoted filename at zp::line to mem::filename.  The rest of the
+; line must be empty or a comment
 ; IN:
-;   - .XY:      base assembly address
-;   - zp::line: quoted filename to assemble
+;   - zp::line: opening quote of the filename
 ; OUT:
-;   - .A: error code on failure
-;   - .C: set on error
-.proc assemble_file
-@addr=zp::debuggertmp
-	stxy @addr
+;   - mem::filename: the 0-terminated filename
+;   - .A:            error code on failure
+;   - .C:            set on error
+.proc parse_filename
 	ldy #$01		; skip the opening quote
 
 	; read the filename
@@ -1643,17 +1917,39 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 :	; make sure rest of line is empty or comment
 	jsr eat_whitespace
 	lda (zp::line),y
-	beq @asm
+	beq @ok
 	cmp #';'
-	beq @asm
+	beq @ok
 @syntax:
 	RETURN_ERR ERR_SYNTAX_ERROR
+@ok:	RETURN_OK
+.endproc
+
+;*******************************************************************************
+; ASSEMBLE FILE
+; Runs both assembly passes on the contents of the given file, starting at the
+; provided address
+; IN:
+;   - .XY:      base assembly address
+;   - zp::line: quoted filename to assemble
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc assemble_file
+@addr=zp::debuggertmp
+	stxy @addr
+	jsr parse_filename
+	bcc @asm
+	rts
 
 ;-------------------------------------------------------------------------------
 @asm:	lda memory_mode		; MON_MODE_VIRTUAL or MON_MODE_DRIVE
 	sta asm::to_drive
 	lda #$01
 	sta edit::assembly_quiet
+	lda #$00
+	sta asm::mode
+	sta zp::gendebuginfo
 	CALLMAIN run::install_sigint
 	CALLMAIN scr::blank
 
@@ -1663,27 +1959,51 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	bcc :+
 	lda #ERR_FAILED_OPEN_INCLUDE
 	;sec
-	bcs @finish		; branch always
+	jmp @finish
 
 :	CALLMAIN errlog::reset
-	lda #$00
-	sta asm::mode
-	sta zp::gendebuginfo
+
+	; record debug info for the file (as a unit of its own)
+	inc zp::gendebuginfo
 
 	lda #$01		; pass #1
 @pass:	CALLMAIN asm::startpass
 
-	ldxy @addr
+	; in DRIVE mode, record debug info in the drive's address space
+	lda memory_mode
+	cmp #MON_MODE_DRIVE
+	bne :+
+	CALL FINAL_BANK_DEBUG, dbgi::drive_space
+
+:	ldxy @addr
 	CALLMAIN asm::setpc
 
-	; use absolute segment
+	; use absolute segment (SEG_DRIVE in debug info for DRIVE mode)
 	lda #TYPE_ABS
 	sta asm::segtype
 	lda #SEG_ABS
 	sta asm::segment
+	CALLMAIN dbgi::set_seg_id
+
+	; in pass 2, begin a debug-info unit for the file
+	lda zp::pass
+	cmp #$02
+	bne @inc
+	lda dbgi::file		; save active debug file ID
+	pha
+	ldxy #mem::filename
+	CALLMAIN dbgi::setfile	; .A = global file ID (added if new)
+	tax
+	pla
+	sta dbgi::file		; restore active debug file ID
+	txa
+	bcs @failed
+	ldx #$00		; flags (end_unit sets UNIT_DRIVE)
+	CALL FINAL_BANK_DEBUG, dbgi::begin_unit
+	bcs @failed
 
 	; assemble the file via the "include" directive handler
-	ldxy #mem::filename
+@inc:	ldxy #mem::filename
 	CALLMAIN asm::include
 	bcs @failed
 	lda edit::sigint	; check if assembly was interrupted
@@ -1700,7 +2020,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	cmp #$02
 	beq @ok			; if both passes done, continue
 	lda #$02		; set pass # to 2
-	bne @pass		; branch always to assemble second pass
+	jmp @pass		; assemble second pass
 
 ;-------------------------------------------------------------------------------
 @ok:	ldxy zp::asmresult
@@ -1722,6 +2042,16 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 @finish:
 	php
 	pha
+
+	; end final debug info block (left open on success or failure)
+	lda zp::gendebuginfo
+	beq :+
+	ldxy zp::virtualpc
+	CALLMAIN dbgi::endblock
+
+	; close the file's debug-info unit (if one was begun)
+:	CALL FINAL_BANK_DEBUG, dbgi::end_unit
+
 	CALLMAIN scr::unblank
 
 	lda #$00
@@ -1847,9 +2177,20 @@ range:
 
 ;*******************************************************************************
 ; QUIT
-; Quits the debugger, returning to the editor
+; Returns to VIRTUAL mode if another mode is selected.  Otherwise quits the
+; debugger, returning to the editor
+; IN:
+;   - zp::line: the command's arguments (must be empty)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
 .proc quit
-	lda #$00
+	; leave EXTENDED/DRIVE mode
+	lda memory_mode
+	jne enter_virtual
+
+	; quit the debugger
+	;lda #$00
 	sta dbg::interface
 	inc mon::quit		; send QUIT signal
 	rts
@@ -2449,6 +2790,196 @@ inline_proc hextostr, util::hextostr
 	cmp dbgi::numfiles
 	bne :-
 @done:	RETURN_OK
+@ret:	rts
+.endproc
+
+;*******************************************************************************
+; LIST UNITS
+; units
+; Lists each unit of debug info with its index, file, address range, and
+; whether it is the main unit and/or has drive blocks
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc list_units
+@cnt=zp::debuggertmp
+@col=zp::debuggertmp+1
+@flags=zp::debuggertmp+2
+@file=zp::debuggertmp+3
+@start=zp::debuggertmp+4
+@stop=zp::debuggertmp+6
+@ustart=r0
+@ustop=r2
+@src=r0
+@buff=mem::spare
+	lda #$00
+	sta @cnt
+	sta @col
+
+@unit:	lda @cnt
+	CALL FINAL_BANK_DEBUG, dbgi::get_unit
+	jcs @done		; no more units
+	sta @file
+	stx @flags
+	ldxy @ustart
+	stxy @start
+	ldxy @ustop
+	stxy @stop
+
+	; index of the unit
+	lda @cnt
+	jsr hextostr
+	txa
+	jsr @putc
+	lda #' '
+	jsr @putc
+
+	; name of the unit's top-level file
+	lda @file
+	CALL FINAL_BANK_MAIN, dbgi::get_filename
+	bcs @pad
+	stxy @src
+	ldy #$00
+@name:	lda (@src),y
+	beq @pad
+	jsr @putc
+	iny
+	bne @name
+
+@pad:
+.if ::LINESIZE = 22
+	; print the name on its own row and the range below it
+	jsr @puts
+	bcs @ret
+.else
+	; pad the name to a fixed-width column
+	lda #' '
+	jsr @putc
+	lda @col
+	cmp #2+MAX_BUFFER_NAME_LEN
+	bcc @pad
+.endif
+
+	; address range ($start-$stop)
+	lda #'$'
+	jsr @putc
+	lda @start+1
+	jsr @puthex
+	lda @start
+	jsr @puthex
+	lda #'-'
+	jsr @putc
+	lda #'$'
+	jsr @putc
+	lda @stop+1
+	jsr @puthex
+	lda @stop
+	jsr @puthex
+
+	; tag main unit
+	lda @flags
+	and #UNIT_MAIN
+	beq :+
+	ldxy #@main
+	jsr @putstr
+
+:	; tag unit with drive blocks
+	lda @flags
+	and #UNIT_DRIVE
+	beq :+
+	ldxy #@drive
+	jsr @putstr
+
+:	jsr @puts
+	bcs @ret
+	inc @cnt
+	jmp @unit
+
+@done:	RETURN_OK
+@ret:	rts
+
+;-------------------------------------------------------------------------------
+; append .A to the line (dropped past LINESIZE); clobbers .X
+@putc:	ldx @col
+	cpx #LINESIZE
+	bcs :+
+	sta @buff,x
+	inc @col
+:	rts
+
+;-------------------------------------------------------------------------------
+; append .A as 2 hex digits to the line
+@puthex:
+	jsr hextostr
+	txa
+	pha
+	tya
+	jsr @putc
+	pla
+	jmp @putc
+
+;-------------------------------------------------------------------------------
+; append the 0-terminated string at .XY to the line
+@putstr:
+	stxy @src
+	ldy #$00
+:	lda (@src),y
+	beq :+
+	jsr @putc
+	iny
+	bne :-
+:	rts
+
+;-------------------------------------------------------------------------------
+; print the line and start a new one
+@puts:	ldx @col
+	lda #$00
+	sta @buff,x
+	sta @col
+	ldxy #@buff
+	jmp mon::puts
+
+@main:	.byte " main",0
+@drive:	.byte " drive",0
+.endproc
+
+;*******************************************************************************
+; UNLOAD
+; unload <index | "filename">
+; Removes the debug info of the unit with the given (hex) index or top-level
+; file
+; IN:
+;   - zp::line: the unit's index or quoted filename
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc unload
+	jsr eat_whitespace
+	lda (zp::line),y
+	cmp #'"'
+	beq @name
+
+	; unload by index
+	jsr parse_id
+	bcs @ret
+	txa
+	JUMP FINAL_BANK_DEBUG, dbgi::unload_unit
+
+@name:	jsr parse_filename
+	bcs @ret
+
+	; look up file's ID (without adding it to the file table)
+	ldxy #mem::filename
+	CALLMAIN dbgi::getfileid
+	bcs @unknown
+
+	; unload the unit for the file
+	CALL FINAL_BANK_DEBUG, dbgi::find_unit
+	bcs @unknown
+	JUMP FINAL_BANK_DEBUG, dbgi::unload_unit
+
+@unknown:
+	RETURN_ERR ERR_UNKNOWN_UNIT
 @ret:	rts
 .endproc
 
@@ -3318,55 +3849,61 @@ MEMLINE_MAX = 8+MAX_ROW_BYTES*4
 ;*******************************************************************************
 ; COMMANDS
 commands:
+; commands handled by drvdbg in DRIVE mode (in DRV_CMD_* order)
+.byte "g",0	   ; goto given expression/address
+.byte "r",0	   ; shows the contents of the registers
+.byte "z",0	   ; step to the next instruction
+.byte "n",0	   ; step over the next instruction
+.byte "zo",0	   ; step out of current subroutine
+.byte "b",0	   ; list breakpoints
+.byte "ba",0	   ; breakpoint add by addr
+.byte "br",0	   ; breakpoint remove
+.byte "verify",0   ; compare drive memory with the built drive code
+.byte "debug",0	   ; show/set drive debugging mode or page (drive mode)
+.byte "t",0	   ; start TRACE'ing
+; commands below this are handled the same in every mode
 .byte "ex",0	   ; select extended (linked image) memory
 .byte "drive",0	   ; select disk drive memory
-.byte "virtual",0  ; select virtual memory
-.byte "q",0	   ; return to virtual memory
 .byte "clear",0    ; clear the terminal
 .byte "wa",0	   ; watch add
 .byte "wal",0	   ; watch add load
 .byte "was",0	   ; watch add store
 .byte "wr",0	   ; watch remove
 .byte "w",0	   ; list watches
-.byte "b",0	   ; list breakpoints
-.byte "ba",0	   ; breakpoint add by addr
 .byte "bl",0	   ; breakpoint add by line
-.byte "br",0	   ; breakpoint remove
 .byte "f",0	   ; fill memory in the given address range with the given data
 .byte "dump",0	   ; dumps the given address range
 .byte "move",0	   ; move memory from the given address range to the target address
 .byte "new",0	   ; reinitializes BASIC
-.byte "g",0	   ; goto given expression/address
 .byte "c",0	   ; compare the memory in the two given ranges
 .byte "h",0	   ; hunts the given address range for the given data
-.byte "r",0	   ; shows the contents of the registers
 .byte "d",0	   ; disassembles from the given address
 .byte "a",0	   ; assembles the given instruction given address
 .byte "m",0	   ; show contents of memory at the given address
-.byte "t",0	   ; start TRACE'ing
 .byte "x",0	   ; quit the debugger
-.byte "z",0	   ; step to the next instruction
-.byte "n",0	   ; step over the next instruction
 .byte "g",0	   ; go (continue program execution)
 .byte "bt",0	   ; backtrace
-.byte "zo",0	   ; step out of current subroutine
 .byte "p",0	   ; poke a single byte to the given address
 .byte "s",0	   ; save memory
 .byte "files",0	   ; shows all files that are loaded in debug-info
 .byte "?",0	   ; evaluate an integer or floating point expression
 .byte "mf",0	   ; show memory as five-byte CBM floats
+.byte "units",0	   ; list the units of debug info
+.byte "unload",0   ; remove a unit of debug info
+.byte "labels",0   ; show/turn label lines in disassembly on or off
 .ifdef vic20
 .byte "update",0   ; leave Monster and run the updater
 .endif
 
 .linecont +
-.define command_vectors enter_extended, enter_drive, enter_virtual, \
-	enter_virtual, clear, add_watch, add_watch_load, add_watch_store, \
-	remove_watch, list_watches, list_breakpoints, add_break_addr, \
-	add_break_line, remove_break, fill, dump, move, new, goto, compare, \
-	hunt, __dbgcmd_regs, disasm, assemble, showmem, trace, quit, step, \
-	step_over, go, backtrace, step_out, poke, savemem, show_files, \
-	evaluate_value, showfloat
+.define command_vectors goto, __dbgcmd_regs, step, step_over, step_out, \
+	list_breakpoints, add_break_addr, remove_break, drive_only, \
+	drive_only, trace, \
+	enter_extended, enter_drive, clear, \
+	add_watch, add_watch_load, add_watch_store, remove_watch, \
+	list_watches, add_break_line, fill, dump, move, new, compare, hunt, \
+	disasm, assemble, showmem, quit, go, backtrace, poke, savemem, \
+	show_files, evaluate_value, showfloat, list_units, unload, label_lines
 .linecont -
 commandslo: .lobytes command_vectors
 .ifdef vic20

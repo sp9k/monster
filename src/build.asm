@@ -864,8 +864,11 @@ BANKED_SEG "LINKER_AUX", FINAL_BANK_LINKER_AUX
 .proc assemble
 	lda debug_info
 	sta zp::gendebuginfo
-	CALLMAIN dbgi::init
+
+	; clear debug info and open the main unit
+	CALL FINAL_BANK_DEBUG, dbgi::init_main
 	CALLMAIN errlog::reset
+
 	lda #$01
 	sta asm::mode
 @pass:	CALLMAIN asm::startpass
@@ -901,13 +904,23 @@ BANKED_SEG "LINKER_AUX", FINAL_BANK_LINKER_AUX
 	beq :+
 	ldxy zp::virtualpc
 	CALLMAIN dbgi::endblock
-:	RETURN_OK
+:	clc
+	bcc @ret
 @errors:
-	RETURN_ERR ERR_SYNTAX_ERROR
+	lda #ERR_SYNTAX_ERROR
+	sec
+	bcs @ret
 @cancel:
 	lda #$00
 	sec
-@ret:	rts
+
+	; close main debug-info unit, preserving result
+@ret:	php
+	pha
+	CALL FINAL_BANK_DEBUG, dbgi::end_unit
+	pla
+	plp
+	rts
 .endproc
 
 ;*******************************************************************************

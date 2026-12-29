@@ -7,6 +7,10 @@ REGION ?= NTSC
 # embedded VIC-20 serial bank; opt in while drive compatibility is validated
 JIFFYDOS ?= 0
 
+# One ROM support (onerom/): the drive ROM monitor debugger backend and the
+# KERNAL image switcher
+ONEROM ?= 0
+
 SCREEN_MODE ?= soft4x8
 #SCREEN_MODE ?= hard8x8
 
@@ -36,6 +40,9 @@ CL65=cl65
 C1541=c1541
 
 ASMFLAGS=--asm-define $(TARGET) --asm-define $(REGION) --asm-define $(SCREEN_MODE) --asm-define DEFAULT_DEVICE=$(DEFAULT_DEVICE)
+ifeq ($(ONEROM),1)
+ASMFLAGS+=--asm-define onerom
+endif
 
 # target specific configuration
 ifeq ($(TARGET),vic20)
@@ -82,7 +89,12 @@ MODE_SRC=$(wildcard $(TARGET)/$(SCREEN_MODE)/*.asm)
 # Standalone utilities and included header sources are not separate modules.
 PI_SRC=$(filter-out flasher.asm ramtest.asm version.asm,$(wildcard *.asm))
 
-SRC=$(TARGET_SRC) $(PI_SRC) $(MODE_SRC) $(EXP_SRC)
+# optional One ROM support
+ifeq ($(ONEROM),1)
+ONEROM_SRC=$(wildcard onerom/*.asm onerom/$(TARGET)/*.asm)
+endif
+
+SRC=$(TARGET_SRC) $(PI_SRC) $(MODE_SRC) $(EXP_SRC) $(ONEROM_SRC)
 
 UNIT=$(wildcard *.a65)
 TESTS=$(wildcard tests/*.s)
@@ -117,7 +129,7 @@ suite: $(TEST_IMAGE)
 installer.prg: installer/install.asm
 	$(CL65) -t $(TARGET) -o $@ -C installer/link-installer.config $^
 
-ASM_INCLUDES=$(wildcard *.inc inline/*.asm $(TARGET)/*.inc $(TARGET)/$(SCREEN_MODE)/*.inc $(TARGET)/ultimem/*.inc)
+ASM_INCLUDES=$(wildcard *.inc inline/*.asm $(TARGET)/*.inc $(TARGET)/$(SCREEN_MODE)/*.inc $(TARGET)/ultimem/*.inc onerom/*.inc onerom/*/*.inc)
 ifeq ($(TARGET),vic20)
 ASM_INCLUDES+=version.asm VERSION
 endif
@@ -213,3 +225,4 @@ clean:
 	rm -f $(CART_IMAGE) $(TEST_IMAGE)
 	rm -f flasher-jiffy.d81 flasher/*.o
 	rm -f vic20/*.o vic20/ultimem/*.o vic20/hard8x8/*.o vic20/soft4x8/*.o c64/*.o
+	rm -f onerom/*.o onerom/*/*.o

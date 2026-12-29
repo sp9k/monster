@@ -7,6 +7,7 @@
 .import __label_id_by_addr_index
 .import __label_by_id
 .import __label_by_addr
+.import __label_by_addr_nth
 .import __label_clr
 .import __label_count_floats
 .import __label_dump, __label_dump_program
@@ -38,6 +39,10 @@
 ; SEGMENT ID FLAGS
 SEG_UNDEF = $00	; segment is undefined (external)
 SEG_ABS   = $ff	; symbol represents a constant (not tied to a segment)
+
+; Debug-info block id for absolute code that runs in the disk drive's memory
+; (.DRIVE/.ENDDRIVE).  Drive code are effectively SEG_ABS (never relocated)
+SEG_DRIVE = $fe
 
 ; A named float constant (.EQ with a float value).  The symbol's ADDR field is
 ; an index into the evaluator's float pool rather than a value.  The FLAGS byte
@@ -75,6 +80,7 @@ SYM_UNRESOLVED = $ffff	; magic value for unresolved symbol ID
 	addr_and_mode     = __label_address_by_id
 	by_id             = __label_by_id
 	by_addr           = __label_by_addr
+	by_addr_nth       = __label_by_addr_nth
 	clr               = __label_clr
 	; Direct entry in FINAL_BANK_SYMBOLS (no MAIN trampoline).
 	count_floats      = __label_count_floats

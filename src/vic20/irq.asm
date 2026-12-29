@@ -288,13 +288,11 @@ savebank2: .byte 0
 	lda (@cell),y		; toggle the glyph between breakpoint and marker
 	eor mem::blink_dchar
 	sta (@cell),y
-	lda @cell
+	lda @cell+1
 	clc
 	adc #$7c		; color cell = glyph cell + $7c00 (COLMEM offset)
-	sta @cell
-	bcc :+
-	inc @cell+1
-:	lda (@cell),y		; toggle the color to match
+	sta @cell+1
+	lda (@cell),y		; toggle the color to match
 	eor mem::blink_dclr
 	sta (@cell),y
 @done:	rts

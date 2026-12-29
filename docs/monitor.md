@@ -30,7 +30,7 @@ Press {c64-key}`F7` to re-enter it.  Press {c64-keys}`C= + Q` while the monitor 
 ### Modes
 
 The monitor can operate in three modes: VIRTUAL (the default), EXTENDED, and DRIVE.
-Type `ex` to enter extended mode or `drive` to enter drive mode. Type `virtual` or `q`
+Type `ex` to enter extended mode or `drive` to enter drive mode. Type `x`
 to return to virtual mode.
 
 #### Virtual Mode (Default)
@@ -68,7 +68,7 @@ continuation to zero.
 
 The `a` and `d` commands are not available in extended mode, and `new` is only available in virtual mode.
 Registers, execution controls, breakpoints, and watches also always refer to the simulated CPU
-regardless of mode.
+regardless of mode (except in DRIVE mode; see [Drive debugging](#drive-debugging)).
 
 #### Drive Mode
 
@@ -90,14 +90,12 @@ $drive
 Dm $0300 $0308
 Da $0600 "drivecode.s"
 Dd $0600 $0606
-Dvirtual
+Dx
 $
 ```
 
-In drive mode, `g <address>` runs the code at that address in the drive (via
-the DOS `M-E` command) instead of the simulated program.  The address is
-required.  The monitor returns to the prompt once the command is sent; the
-code continues to run in the drive.
+In drive mode, `g <address>` runs the code at the given address _on the drive_
+(not the host program), by using the drive debugger (see below).
 
 ```
 Da $0500 "drivecode.s"
@@ -110,6 +108,260 @@ to abort a long running operation.
 
 Be careful in this mode as you may disrupt memory in the drive that could end up corrupting
 the disk.
+
+#### Drive debugging
+
+In DRIVE mode, the execution and breakpoint commands debug code running on the
+drive instead of the host's simulated program.
+
+To enable more useful debugging, a small debug stub may be installed to the drive,
+however, this off by default.  Leaving the debug stub disabled is useful if you are testing code
+that requires full use of the drive's RAM since the RAM debugger must be installed in
+the drive's memory, which can eat into precious drive-side resources.
+
+With debugging off, you can still assemble code to the drive, disassemble it (or read the drive's
+memory in other ways), and execute code with the `g` command, which will simply send the appropriate
+`M-E` DOS command to run it. The monitor will not wait for `g` execution to complete in this mode.
+
+To enable more robust debugging, use the `debug on` command. This command uploads a RAM debugger,
+a small program that enables stopping, stepping, and breakpoints. To disable the debugger, use the
+`debug off` command.
+
+Drives containing Monster's dedicated debug ROM can be debugged without the RAM debugger; see
+[OneROM drive debugging](#onerom-drive-debugging).
+
+| COMMAND             | DESCRIPTION                                                                  |
+|---------------------|------------------------------------------------------------------------------|
+| `debug`             | shows the drive debugging mode (`off` or `ram`)                              |
+| `debug on`          | turns drive debugging on by uploading the RAM debugger                       |
+| `debug off`         | turns drive debugging off (the default)                                      |
+| `debug page [page]` | shows or sets the page of drive RAM used by the RAM debugger (default `$03`) |
+
+With debugging on:
+
+| COMMAND        | DESCRIPTION                                                          |
+|----------------|----------------------------------------------------------------------|
+| `g address`    | runs a new program at `address` in the drive                         |
+| `g`            | continues the stopped program                                        |
+| `t address`    | simulates a new program at `address` until it reaches a breakpoint   |
+| `t`            | simulates the stopped program until it reaches a breakpoint          |
+| `r`            | shows the stopped program's registers                                |
+| `z`            | steps one instruction                                                |
+| `n`            | steps one instruction, running a subroutine (`JSR`) as one           |
+| `zo`           | runs until the current subroutine returns                            |
+| `b`            | lists the drive breakpoints                                          |
+| `ba address`   | adds a drive breakpoint                                              |
+| `bl file line` | adds a drive breakpoint at a source line of drive code               |
+| `br id`        | removes a drive breakpoint by its ID (0-7) or address                |
+| `verify`       | compares the drive's memory with the drive code of the last build    |
+
+NOTE: the `r`, `z`, `n`, `zo`, `t`, and `g` (without address) require the debugger to be installed
+(they will error with `drive debug off` if it's not).
+
+With the RAM debugger, `g` runs the program in the drive at full speed with
+**breakpoints disabled**.  Breakpoints cannot be installed with the RAM-based drive debugger
+because the 1541's stock ROM does not provide a usable vector for the BRK instruction.
+
+Breakpoints only stop the program while it is simulated: by `t`, `n`, and `zo`.
+Note that simulation of these is especially slow when debugging the drive code (see [How it works](#how-it-works)).
+
+
+When the program stops (at a breakpoint or after a step), its registers and the
+instruction at the drive's PC are shown.  Execution ends when it returns from the code that `g`
+entered at (the matching `RTS` instruction).
+
+```
+Ddebug on
+Dba $0507
+Dt $0500
+ pc  a  x  y  sp nv-bdizc
+0507 06 00 00 40 00 10000
+$0507 inx
+Dz
+ pc  a  x  y  sp nv-bdizc
+0508 06 01 00 40 00 10000
+$0508 bne $050c
+Dg
+program exited
+```
+
+##### Source-level debugging
+
+Drive code assembled with source mappings can be debugged using the line mappings
+generated from `.DRIVE` blocks in the assembled source code.
+
+Assembling an assembly "unit" from the monitor (e.g. `a $1000 test.s`)
+adds mappings for that unit, which can be managed with the `UNIT` and `UNLOAD`
+commands.  Note that doing a full assembly of your program from the editor will
+reinitialize assembly state and wipe all units.
+
+
+##### Verifying drive code
+
+A host program usually stores its drive code in its own memory and uploads it
+with `M-W` commands.  To ensure the drive contains a correct copy of the
+uploaded code, run the `verify` command.  If a mismatch is found,
+the monitor will list differing bytes: `$<drive address> <drive's value> <assembled value>`.
+If everything is correct, the command will print `verify ok`.
+
+```
+Dverify
+$0500 00 a9
+$0501 ff 05
+Da $0500 "drivecode.s"
+Dverify
+verify ok
+```
+
+Code can be assembled/uploaded directly to the drive with the `a` command. In this case, verification is not supported.
+
+##### How it works
+
+The RAM debugger is a small program (~1 page) uploaded to the drive's memory.
+It handles entry into the code to debug (e.g. `g $514`) as well as saving the
+state of the drive when execution completes or is interrupted.
+
+Note that the CBM DOS is used to handle reading/writing to the drive
+including memory-based commands like `m`, `d`, `p`, `@`, etc. Clobbering important
+DOS state may impair functionality.
+
+With the RAM debugger active, steps are simulated by the monitor,
+which reads and writes the drive's memory with DOS commands and simulates the
+instruction instead of running it directly on the drive.  Instructions that
+access the drive's I/O (`$1800`-`$7fff`), on the other hand, are copied to the
+RAM debugger and physically run on the drive instead.  Because the monitor reads
+the drive's ROM as well as its RAM, `z` can step into and through the DOS ROM.
+
+The `g` command runs the program natively (at full speed) until it returns.
+Breakpoints are **not** supported in this mode.  The trace (`t`) command
+simulates the program until it reaches a breakpoint or returns, and `n` and
+`zo` simulate until the subroutine returns (or a breakpoint is reached).
+{c64-key}`RESTORE` halts simulation of any of these.
+
+While a program runs natively, the drive's DOS is busy and cannot answer on the serial bus,
+so the monitor polls it until the DOS answers again (meaning the program
+returned to it).  {c64-key}`RESTORE` stops the monitor from waiting (`program running`) but
+can't stop the program, which may/will keep running in the drive.  A
+subsequent `g` will wait for it again. Until the user program returns, the bus is stalled for
+every device, and drive mode commands will error with `drive is busy`.
+
+The DOS answers the monitor's memory commands with its serial bus code, which
+requires proper configuation of VIA1.  To accomodate this, on the 1541 and 1570/1571, the
+RAM debugger swaps VIA1's port B (`$1800`), its data direction (`$1802`), PCR
+(`$180c`), and interrupt enables (`$180e`) at every stop and resume.
+
+VIA2's PCR (`$1c0c`), which selects the disk head's read or write mode, is swapped the
+same way. This is to prevent destructive behavior, where a program stopped while writing
+could be left overwriting the track.  The motor and LED bits of VIA2's port B (bits 2 and 3
+of `$1c00`) are also swapped to stop the disk from spinning while the program is stopped.
+Note that the disk takes a moment to get back up to speed, so the first reads after a resume may fail.
+Also be warned that stepping through code with the disk head in write mode is still certain to cause
+disk corruption.  This protection simply prevents destruction while the monitor has control.
+See more in the "Limitations" section below.
+
+The 1541, 1570/1571, and 1581 are supported.  Changing the drive with `drive`
+clears the drive breakpoints and any stopped program.
+
+##### Limitations
+
+Debugging on the drive requires quite a few considerations.  To minimize your
+chance of destroying your data, make sure to understand and heed the following limitations.
+
+- Simulation takes a few DOS commands per instruction that misses the
+  monitor's small cache of drive memory, so `t`, `n`, and `zo` are far
+  slower than the drive.  Timing sensitive code, which it is very likely you
+  are writing, must be run with the `g` command in realtime.
+- Breakpoints only stop a simulated program (`t`, `n`, and `zo`); they are
+  not supported at full speed execution (`g`)
+- The DOS's IRQ handler (job loop) is suspended while a program is being simulated.
+- Only code started with `g address` can be stopped.  DOS jobs (which run in
+  the drive's interrupt handler) can't be debugged this way.
+- The program's stack below the point where it was started is limited to 64
+  bytes, and entering through the RAM debugger uses 2 more bytes of stack
+  than a plain `M-E`.
+- Only VIA1's port B, data direction, PCR, and interrupt enables, and
+  VIA2's PCR and its port B motor and LED bits, are swapped at a stop.  A
+  program that pulls CLK or DATA while it runs still holds up the monitor
+  until it stops, and its other VIA1 and VIA2 changes stay in effect while it
+  is stopped.  The head stays on the track the program stepped it to, so the
+  DOS's next disk command may have to find its track again.  Nothing is
+  swapped on the 1581, whose motor stays as the program left it.
+- Avoid stopping or stepping code that writes to the disk. The overhead of
+  the debugger will likely lead to disk corruption. Use the `g` command to run
+  these in realtime.
+- The RAM debugger's page must not be used by the program or by the DOS.  Use
+  `debug page` to move it (`$03`-`$1f`; pages above `$07` exist only on the
+  1581).  The default, `$0300` (buffer 0), is the buffer the DOS allocates
+  last; file I/O takes buffers from the top down.  Avoid `$0700` on the
+  1541/1571: it holds the disk's BAM, and a disk write after the RAM debugger
+  replaced it would write the RAM debugger to the disk as the BAM.
+- While a program is stopped, the RAM debugger's page is reserved with a `#n`
+  direct-access channel (secondary address 14) so that the DOS doesn't use it
+  for file I/O.  Only pages `$03`-`$07` (buffers 0-4) can be reserved, and only
+  if the DOS isn't already using the buffer (`$0700` never is).  The
+  channel is closed when the program exits or the drive or page changes.
+- Other disk I/O while a program is stopped uses the DOS's free buffers
+  (`$0300`-`$06ff`) and may overwrite drive code there.  This includes the
+  source view loading a file that isn't open in the editor, so open the drive
+  code's source file before debugging it.
+- A program run natively (`g`) that never returns can
+  only be stopped by resetting the drive (power it off and on, or press its
+  reset button if it has one).
+- While a program runs natively, the drive acknowledges ATN in hardware but
+  its DOS never releases DATA, so the serial bus is stalled for _every_
+  device, not just the drive being debugged.  If you press {c64-key}`RESTORE`
+  to stop waiting for the program, don't do any other disk I/O (saving or
+  loading a file, reading the directory, printing, etc.) until it returns.
+  The monitor's drive commands check the bus first and fail with
+  `drive is busy`, but the KERNAL's serial routines wait forever and the
+  machine hangs.
+- The monitor checks the bus by asserting ATN, as if to start a command, so
+  every device sees ATN pulses both while `g` waits and before each drive
+  command runs.  A program that uses the serial bus itself (e.g. a fast
+  loader) may be disrupted by these pulses; run it with `debug off`.
+- A stopped program's state is kept in the RAM debugger's page.  If the drive
+  is reset or that page is overwritten while the program is stopped, the
+  program is lost and can't be continued.
+
+#### Dedicated ROM Debugger
+
+This section only applies to drives whose DOS ROM has been replaced with
+Monster's debug ROM (for example on a One ROM).
+Other drives and builds use the RAM debugger described previously in
+[Drive debugging](#drive-debugging).
+
+A drive whose DOS ROM has been patched with Monster's ROM monitor can be
+debugged without the RAM debugger. This debugger requires no upload and no drive RAM
+is used. The debugger talks to the drive over the serial bus's CLK and DATA lines instead
+of DOS commands.
+Execution and breakpoint commands are the same as with the RAM debugger,
+with the differences listed below.
+
+##### Differences from the RAM debugger
+
+With the debug ROM:
+
+- Software breakpoints are available within user code (although not in ROM).
+- An instruction that accesses the drive's I/O is run below the monitor's
+  stack instead of in the RAM debugger's page, and with IRQs masked.
+- The `g`, `n`, and `zo` commands run the program in the drive at
+  full speed with a `BRK` where it should stop.  In cases where `n` and `zo` return
+  into ROM (where no `BRK` can be installed), the commands will fallback to
+  simulation instead.
+- `t` simulates the program until it reaches a breakpoint, as with the RAM
+  debugger, so it can stop in ROM.
+- The DOS's IRQ handler (its job loop) doesn't run while a program is
+  stepped or simulated, only while it runs in the drive.
+- {c64-key}`RESTORE` interrupts the wait for a running program
+  (`program running`); `g` waits for it again.
+- While a program is stopped the drive is in the ROM monitor and the DOS
+  doesn't answer commands. Memory commands still work.  `debug off` (or starting a new program)
+  returns the stopped program to the DOS through its exit.
+- The monitor uses 18 bytes of stack below the program's while stopped, and
+  steps that change the SP need a few more.
+
+The DOS is untouched otherwise, the drive behaves as a stock drive until a program is started with
+`g address`.
 
 ### File redirection
 The output from a given monitor command can be redirected to file instead of the screen by using the
@@ -156,6 +408,7 @@ immediately. They may clobber active program state you are debugging.
 | `c`       | `COMPARE`                   | compares two blocks of memory                        |
 | `clear`   | `CLEAR`                     | clears the monitor display                           |
 | `d`       | `DISASSEMBLE`               | disassembles a range of memory                       |
+| `debug`   | `DRIVE DEBUGGING`           | shows/sets drive debugging mode or page (drive mode) |
 | `drive`   | `DRIVE MODE`                | selects a disk drive's memory (optional device #)    |
 | `dump`    | `DUMP MEMORY`               | renders memory as assembleable `.db` directives      |
 | `ex`      | `EXTENDED MODE`             | selects the linked image's memory                    |
@@ -163,23 +416,25 @@ immediately. They may clobber active program state you are debugging.
 | `files`   | `SHOW FILES`                | lists files in the current debug information         |
 | `g`       | `GO`                        | continues execution, optionally at a new address     |
 | `h`       | `HUNT`                      | searches memory for a sequence of values             |
+| `labels`  | `LABEL LINES`               | shows/turns label lines in disassembly on or off     |
 | `m`       | `SHOW MEMORY`               | displays the contents of memory                      |
 | `mf`      | `SHOW FLOATS`               | displays memory as five-byte CBM floats              |
 | `move`    | `MOVE MEMORY`               | copies a range of memory to a new address            |
 | `new`     | `INITIALIZE BASIC`          | re-runs the BASIC warm-start process                 |
 | `n`       | `STEP OVER`                 | runs the next instruction, stepping over subroutines |
 | `p`       | `POKE MEMORY`               | writes a byte to memory                              |
-| `q`       | `LEAVE MODE`                | returns to virtual mode                              |
 | `r`       | `REGISTERS`                 | displays the simulated 6502 registers                |
 | `s`       | `SAVE MEMORY`               | saves a memory range to a file                       |
 | `t`       | `TRACE`                     | continues execution with tracing enabled             |
-| `virtual` | `VIRTUAL MODE`              | selects the simulated machine's memory               |
+| `units`   | `LIST UNITS`                | lists the units in the current debug information     |
+| `unload`  | `UNLOAD UNIT`               | removes an assembly's debug information              |
+| `verify`  | `VERIFY DRIVE CODE`         | compares drive memory with built drive code (drive)  |
 | `w`       | `LIST WATCHES`              | lists the active watches                             |
 | `wa`      | `ADD WATCH`                 | adds a load-and-store watch                          |
 | `wal`     | `ADD LOAD WATCH`            | adds a load watch                                    |
 | `was`     | `ADD STORE WATCH`           | adds a store watch                                   |
 | `wr`      | `REMOVE WATCH`              | removes a watch by ID                                |
-| `x`       | `QUIT`                      | exits the monitor                                    |
+| `x`       | `QUIT`                      | returns to virtual mode, or exits if already in it   |
 | `z`       | `STEP`                      | runs one instruction                                 |
 | `zo`      | `STEP OUT`                  | runs until the current subroutine returns            |
 
@@ -220,8 +475,11 @@ $030020
 **Behavior:** Sends `command` (if given) to the drive's command channel and
 prints the drive's status.  With no command, only the status is read.  The
 drive is the one that drive mode uses (see `drive`), and the command works in
-every mode.  Commands are sent as typed, up to 40 characters; spaces after the
-`@` are skipped.
+every mode.  Commands are sent up to 40 characters; spaces after the `@` are
+skipped.  Letters before the first `:` (the command itself) are sent as the
+capitals the DOS expects, so `@i` and `@ui` work as typed; everything after
+the `:` (filenames, arguments) is sent unchanged, so `@s:drv.a` scratches the
+file Monster saved as `drv.a`.
 
 ````{example}
 ```text
@@ -285,6 +543,13 @@ $a $1000 hello.s
 ```
 
 This will perform the full two pass assembly on the contents of `hello.s`.
+
+Debug information is recorded for the file in every mode (virtual and drive), so
+its lines can be used for source-level debugging.  Each file assembled this way
+adds a *unit* to the current debug information, alongside the program built in
+the editor.  Assembling the same file again replaces that file's previous unit.
+A full assembly from the editor clears every unit.  Use `units` to list the
+units and `unload` to remove one.
 
 #### List breakpoints
 
@@ -437,7 +702,31 @@ $2006 BNE $2005
 ```
 
 Addresses are shown on screen. When disassembly is redirected to a file, the address column is omitted.
-````
+
+```text
+$d $2000 $2008
+$2000 LDA #$00
+$2002 STA $900F
+loop:
+$2005 INX
+$2006 BNE $2005
+```
+
+As shown above, by default, labels are also shown at their addresses.
+Use `labels off` to hide label lines (see [Label lines](#label-lines)).
+
+#### Label lines
+
+**Syntax:** `labels [on|off]`
+
+**Behavior:** Turns the `label:` lines shown by the disassemble (`d`) command
+on or off.  If no argument is given, shows the current setting.  On by default.
+
+```text
+$labels off
+$labels
+labels off
+```
 
 #### Dump memory
 
@@ -494,6 +783,50 @@ With debug information loaded for these two source files:
 $files
 GAME.S
 SPRITES.S
+```
+````
+
+#### List units
+
+**Syntax:** `units`
+
+**Behavior:** Lists all units in the current debug information.
+A unit is the debug information from one assembly.  Unit 0 (`main`) is the
+program from a full assembly in the editor, the result of a _link_, or a program loaded
+with its debug information.  Each file assembled from the monitor (`a address "file"`)
+creates another unit named after that file.
+
+Each line in the list shows the unit's index, file name, its address range,
+and (optionally) a tag: `main`, reserved for the "main" assembly (unit 0), or `drive` if the unit
+was assembled into the disk drive's memory.
+
+For units covering the same addresses, the most recently assembled one is mapped for
+source-level debugging.
+
+````{example}
+With a program built in the editor and a drive routine assembled from the monitor:
+
+```text
+$units
+ 0 main.s     $1001-$1c40  main
+ 1 patch.s    $1e00-$1e80
+ 2 drive.s    $0500-$0588  drive
+```
+````
+
+#### Unload unit
+
+**Syntax:** `unload index` or `unload "name"`
+
+**Behavior:** Removes the debug information of the unit with the given index or
+file name.
+
+````{example}
+Either command removes the drive routine's unit (by index or by name):
+
+```text
+$unload 1
+$unload "drive.s"
 ```
 ````
 

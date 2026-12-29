@@ -6,6 +6,15 @@
 ; Reads are done in small blocks, which are cached until the next call to
 ; drivemem::reset.  Interrupts that interfere with the serial bus must be
 ; disabled (see scr::blank) before calling any procedure that uses the bus.
+;
+; While a program runs in a drive (see BUSY), the drive holds DATA low after
+; ATN and no device on the bus can complete a transaction.  Every procedure
+; that uses the bus first probes it (see POLL) and fails with ERR_DRIVE_BUSY
+; if DATA is still held.
+;
+; In OneROM builds, the ON_LINK hooks replace the DOS's memory commands with
+; the drive ROM monitor's link while a program is stopped in the monitor (see
+; onerom/drvlink.asm).
 ;*******************************************************************************
 
 .include "config.inc"
@@ -13,13 +22,15 @@
 .include "kernal.inc"
 .include "macros.inc"
 .include "memory.inc"
+.include "onerom/onerom.inc"
 .include "ram.inc"
+.include "serialbus.inc"
 .include "zeropage.inc"
 
 ;*******************************************************************************
 ; CONSTANTS
 BLOCK_SIZE = 32			; bytes per cached block (power of 2)
-NUM_BLOCKS = 2			; blocks are used alternately
+NUM_BLOCKS = 2			; number of cached blocks
 CACHE_SIZE = BLOCK_SIZE*NUM_BLOCKS
 
 CMD_CHANNEL = $6f		; secondary address for command channel (15)
@@ -28,7 +39,12 @@ CMD_BUFFER  = $0200		; address of command buffer in drive's RAM
 FIRST_SERIAL = $04		; lowest device number on the serial bus
 
 MAX_DOS_CMD = 40		; longest command that fits the drive's buffer
+MAX_WRITE   = 32		; most bytes written by one M-W command
 MAX_STATUS  = MAX_LINE_LEN	; longest status line kept
+
+ACK_WAIT    = $c0		; delay loops for devices to ack ATN (~1ms)
+READY_WAIT  = $06		; outer loops to wait for listeners (~20ms)
+SETTLE_WAIT = $02		; outer loops for the DOS to leave ATN mode
 
 .segment "DRIVE_VARS"
 ;*******************************************************************************
@@ -38,6 +54,10 @@ command:   .res 7
 cmd_op     = command+2		; 'R', 'W', or 'E'
 cmd_addr   = command+3
 cmd_count  = command+5
+
+; the command's address and count, for the OneROM link (see onerom/drvlink.asm)
+.export __drivemem_cmd_addr  := cmd_addr
+.export __drivemem_cmd_count := cmd_count
 cmd_last   = command+6		; byte to write (M-W) or terminator (M-R)
 CMD_LEN    = 7
 EXEC_LEN   = 5			; length of "M-E" <address>
@@ -45,8 +65,12 @@ cmd_len:   .byte 0		; number of bytes of command to send
 
 ;*******************************************************************************
 address:   .word 0		; address requested by caller
-index:     .byte 0		; offset in data to store the next received byte
-remaining: .byte 0		; number of bytes left to receive
+
+; offset in data to store the next received byte (exported, with data, for
+; the OneROM link)
+.export __drivemem_index
+__drivemem_index:
+index:     .byte 0
 
 block_lo:  .res NUM_BLOCKS	; base addresses of the cached blocks
 block_hi:  .res NUM_BLOCKS
@@ -65,6 +89,15 @@ save_file:   .byte 0
 .export __drivemem_device
 __drivemem_device: .byte 0
 
+;*******************************************************************************
+; BUSY
+; !0 while a program may be running in a drive.  The drive's DOS doesn't
+; answer the bus until the program returns to it
+.export __drivemem_busy
+__drivemem_busy: .byte 0
+
+.export __drivemem_data
+__drivemem_data:
 data:	.res CACHE_SIZE		; contents of the cached blocks
 single:	.byte 0			; uncached byte; must follow data
 
@@ -151,7 +184,7 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	ldxy address
 	jmp __drivemem_peek
 
-@io:	; registers may change when read; get only the one that was requested
+@io:	; read only the requested register into single (uncached)
 	lda #CACHE_SIZE
 	sta index
 	lda #$01
@@ -174,6 +207,9 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 .proc __drivemem_store
 	pha
 	stxy cmd_addr
+	jsr __drivemem_poll
+	bcs @busy
+	ldxy cmd_addr
 	jsr find
 	bcs @write		; not cached
 
@@ -188,20 +224,117 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 @discard:
 	jsr __drivemem_reset
 
-@write:	jsr open
-	lda #$01
+@write:	lda #$01
 	sta cmd_count
+	ON_LINK onerom::link_store
+	jsr open
 	pla
 	tax
 	lda #'w'
 	jsr send
 	jmp close
+
+@busy:	tax
+	pla
+	txa
+	rts			; .C is still set
+.endproc
+
+;*******************************************************************************
+; READ
+; Reads a block of drive memory into a buffer, bypassing (and discarding) the
+; cache.  The block must not cross a page
+; IN:
+;   - .XY: the address in the drive's memory
+;   - .A:  number of bytes to read (1-CACHE_SIZE)
+;   - r0:  the buffer to read into
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.export __drivemem_read
+.proc __drivemem_read
+@dst=r0
+	stxy cmd_addr
+	pha
+	jsr __drivemem_reset
+
+	; read the block into the start of the cache's data
+	lda #$00
+	sta index
+	pla
+	pha
+	jsr receive
+	bcc @copy
+	tay
+	pla
+	tya
+	rts			; .C is still set
+
+@copy:	; copy the block to the caller's buffer
+	pla
+	tay
+@l0:	dey
+	lda data,y
+	sta (@dst),y
+	tya
+	bne @l0
+	clc
+	rts
+.endproc
+
+;*******************************************************************************
+; WRITE
+; Writes a block of bytes to drive memory with a single M-W command and
+; discards the cache
+; IN:
+;   - .XY: the address in the drive's memory
+;   - .A:  number of bytes to write (1-MAX_WRITE)
+;   - r0:  the bytes to write
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.export __drivemem_write
+.proc __drivemem_write
+@src=r0
+	stxy cmd_addr
+	sta cmd_count
+	jsr __drivemem_reset
+	ON_LINK onerom::link_write
+	jsr __drivemem_poll
+	bcs @ret
+	jsr open
+
+	lda #'w'
+	jsr begin_cmd
+	bcs @done
+
+	; send "M-W" <address> <count>
+	ldy #$00
+@hdr:	lda command,y
+	jsr krn::ciout
+	iny
+	cpy #CMD_LEN-1
+	bcc @hdr
+
+	; send data followed by a CR for the DOS to strip
+	ldy #$00
+@data:	lda (@src),y
+	jsr krn::ciout
+	iny
+	cpy cmd_count
+	bcc @data
+	lda #$0d
+	jsr krn::ciout
+
+@done:	jsr end_cmd
+	jmp close
+@ret:	rts
 .endproc
 
 ;*******************************************************************************
 ; EXEC
 ; Executes code in the drive's memory with the DOS command M-E and discards
-; the cache, since the code may change drive memory
+; the cache
 ; IN:
 ;   - .XY: the address in the drive's memory to execute
 ; OUT:
@@ -211,18 +344,22 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 .proc __drivemem_exec
 	stxy cmd_addr
 	jsr __drivemem_reset
+	ON_LINK onerom::link_busy
+	jsr __drivemem_poll
+	bcs @ret
 	jsr open
 	ldx #EXEC_LEN
 	lda #'e'
 	jsr transmit
 	jmp close
+@ret:	rts
 .endproc
 
 ;*******************************************************************************
 ; DOS
 ; Sends a command (if any) to the drive's command channel, then reads the
-; drive's status into mem::linebuffer.  The cache is discarded, since the
-; command may change the drive's state
+; drive's status into mem::linebuffer and discards the cache.  Lowercase
+; letters before the first ':' are converted to PETSCII capitals
 ; IN:
 ;   - .XY: the 0-terminated command (empty to only read the status)
 ; OUT:
@@ -233,9 +370,14 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 .proc __drivemem_dos
 @cmd=r0
 @len=r2
+@args=r3
 	stxy @cmd
 	jsr __drivemem_reset
-	jsr open
+	ON_LINK onerom::link_busy
+	jsr __drivemem_poll
+	bcc :+
+	rts
+:	jsr open
 
 	ldy #$00
 	sty @len
@@ -252,9 +394,24 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	jsr krn::second
 
 	ldy #$00
+	sty @args
 @send:	lda (@cmd),y
 	beq @unlsn
-	jsr krn::ciout
+
+	; send letters before the first ':' as PETSCII capitals (DOS command
+	; letters); the rest (filenames, arguments) is sent as typed
+	ldx @args
+	bne @out
+	cmp #':'
+	bne :+
+	inc @args		; past the command letters
+	bne @out		; branch always
+:	cmp #$61		; 'a'
+	bcc @out
+	cmp #$7a+1		; 'z'+1
+	bcs @out
+	eor #$20		; 'a'-'z' -> PETSCII 'A'-'Z'
+@out:	jsr krn::ciout
 	iny
 	cpy #MAX_DOS_CMD
 	bcc @send
@@ -306,6 +463,126 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 .endproc
 
 ;*******************************************************************************
+; CHANNEL
+; Opens or closes a channel of the drive directly on the serial bus, without
+; an entry in the KERNAL's file table
+; IN:
+;   - .A:  $f0 (open) or $e0 (close) OR'd with the secondary address
+;   - .XY: the 0-terminated name to open the channel with (unused by close)
+; OUT:
+;   - .C: set if the drive did not respond
+.export __drivemem_channel
+.proc __drivemem_channel
+@name=r0
+@sa=r2
+	stxy @name
+	sta @sa
+	jsr __drivemem_reset
+	ON_LINK onerom::link_busy
+	jsr __drivemem_poll
+	bcc :+
+	rts
+:	jsr open
+
+	ldy #$00
+	sty zp::io_status
+	jsr get_device
+	jsr krn::listen
+	lda zp::io_status
+	bne @unlsn		; drive is not present
+	lda @sa
+	jsr krn::second
+
+	; only an open sends the name
+	lda @sa
+	cmp #$f0
+	bcc @unlsn
+	ldy #$00
+@send:	lda (@name),y
+	beq @unlsn
+	jsr krn::ciout
+	iny
+	bne @send
+
+@unlsn:	jsr krn::unlsn
+	lda zp::io_status
+	cmp #$01		; .C set if the bus reported an error
+	jmp close
+.endproc
+
+;*******************************************************************************
+; POLL
+; Checks if the serial bus answers again after a program was started in a
+; drive (see BUSY).  The bus is no longer busy once it answers
+; OUT:
+;   - .A: ERR_DRIVE_BUSY if the bus still stalls
+;   - .C: set if the bus still stalls
+.export __drivemem_poll
+.proc __drivemem_poll
+	lda __drivemem_busy
+	beq @ok
+	jsr probe
+	bcs @busy
+	lda #$00
+	sta __drivemem_busy
+@ok:	RETURN_OK
+@busy:	RETURN_ERR ERR_DRIVE_BUSY
+.endproc
+
+;*******************************************************************************
+; PROBE
+; Checks if every device on the serial bus is ready to listen.  Asserts ATN as
+; a LISTEN does, then waits a limited time for the devices to release DATA
+; (ready for the command byte) before releasing the bus without sending it.
+; Fails if DATA stays low (held by a drive whose DOS isn't running)
+; OUT:
+;   - .C: set if a device didn't get ready
+.proc probe
+	php
+	sei
+
+	; assert ATN and CLK (byte not ready) with DATA released
+	BUS_DATA_HI
+	BUS_CLK_LO
+	BUS_ATN_LO
+
+	; devices must acknowledge ATN by pulling DATA low
+	ldx #ACK_WAIT
+:	dex
+	bne :-
+	BUS_READ_DATA
+	bne @fail		; no device acknowledged
+
+	; ready to send: wait for every listener to release DATA
+	BUS_CLK_HI
+	ldy #READY_WAIT
+@l0:	ldx #$00
+@l1:	BUS_READ_DATA
+	bne @ready
+	dex
+	bne @l1
+	dey
+	bne @l0
+
+@fail:	BUS_CLK_HI
+	BUS_ATN_HI
+	plp
+	sec
+	rts
+
+@ready:	; release ATN and let the DOS leave its ATN handler
+	BUS_ATN_HI
+	ldy #SETTLE_WAIT
+@l2:	dex
+	bne @l2
+	dey
+	bne @l2
+	plp
+	clc
+	rts
+.endproc
+
+;*******************************************************************************
 ; FIND
 ; Looks up an address in the cache
 ; IN:
@@ -352,11 +629,12 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 ;   - .C: set on error
 .proc receive
 	sta cmd_count
-	sta remaining
+	ON_LINK onerom::link_receive
+	jsr __drivemem_poll
+	bcs @ret
 	jsr open
 
-	; DOS strips a CR from the last 2 bytes of commands; end with one
-	; so that it is not mistaken for the address or count
+	; send "M-R" <address> <count> CR (DOS strips the trailing CR)
 	ldx #$0d
 	lda #'r'
 	jsr send
@@ -372,7 +650,7 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	sta data,x
 	inc index
 	lda zp::io_status
-	dec remaining
+	dec cmd_count
 	beq @last
 	cmp #$00
 	beq @l0			; repeat until error, EOI, or all bytes are read
@@ -382,9 +660,8 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	bne @err
 	jsr krn::untlk
 
-	; The command channel still points to the memory that was read.
-	; Send another command so that the drive's status can be read again.
-	; This one replaces its own count with the same value.
+	; send an M-W that rewrites its own count byte with the same value
+	; to point the command channel back at the drive's status
 	ldxy #CMD_BUFFER+5
 	stxy cmd_addr
 	ldx #$01
@@ -397,6 +674,7 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	lda #ERR_IO_ERROR
 	sec
 	bcs @done		; branch always
+@ret:	rts
 .endproc
 
 ;*******************************************************************************
@@ -430,8 +708,30 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 ;   - .A: error code on failure
 ;   - .C: set on error
 .proc transmit
-	sta cmd_op
 	stx cmd_len
+	jsr begin_cmd
+	bcs @done
+
+	ldy #$00
+@l0:	lda command,y
+	jsr krn::ciout
+	iny
+	cpy cmd_len
+	bcc @l0
+
+@done:	jmp end_cmd
+.endproc
+
+;*******************************************************************************
+; BEGIN CMD
+; Prepares the memory command buffer and opens the command channel for
+; listening.  END CMD must be called afterwards, even on error
+; IN:
+;   - .A: the operation ('R', 'W', or 'E')
+; OUT:
+;   - .C: set if the drive is not present
+.proc begin_cmd
+	sta cmd_op
 	lda #'m'
 	sta command
 	lda #'-'
@@ -442,18 +742,23 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	jsr get_device
 	jsr krn::listen
 	lda zp::io_status
-	bne @done		; drive is not present
+	bne @err		; drive is not present
 	lda #CMD_CHANNEL
 	jsr krn::second
+	clc
+	rts
+@err:	sec
+	rts
+.endproc
 
-	ldy #$00
-@l0:	lda command,y
-	jsr krn::ciout
-	iny
-	cpy cmd_len
-	bcc @l0
-
-@done:	jsr krn::unlsn
+;*******************************************************************************
+; END CMD
+; Releases the command channel opened by BEGIN CMD
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc end_cmd
+	jsr krn::unlsn
 	lda zp::io_status
 	bne @err
 	RETURN_OK

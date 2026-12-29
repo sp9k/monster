@@ -89,3 +89,22 @@ in more detail below.
 | `80`  | NON INTEGRAL VALUE                   | a floating point value was used where only an integer is allowed                                                                            |
 | `81`  | INVALID ALIGNMENT                    | a LINK file segment's `ALIGN` is invalid or outside the range 1–65535                                                                                           |
 | `82`  | WATCH ALREADY EXISTS                 | the monitor already has a watch for the same address or exact range; remove it before adding another mode |
+| `83`  | INVALID OR UNSUPPORTED SID           | (C64) a SID file being loaded has a bad header or uses unsupported features (e.g. MUS/PlaySID samples or extra SID chips)                    |
+| `84`  | SID ADDRESS OUT OF RANGE             | (C64) a SID file's init or play address is outside the data it loads                                                                        |
+| `85`  | EXPRESSION TOO COMPLEX               | an expression or macro expansion ran out of room for its operators, operands, or floating point literals                                    |
+| `86`  | DISK FULL                            | the drive responded that the disk is full (DOS error 72)                                                                                    |
+| `87`  | NO LINKED IMAGE                      | `ex` or an image memory command needs a completed linked image and none exists                                                              |
+| `88`  | DEBUGGER NOT INSTALLED               | drive debugger is no longer in the drive's memory (e.g. the drive was reset) while a program was stopped or running; the program can't be continued |
+| `89`  | DRIVE STACK OVERFLOW                 | drive program's stack below where it was initialized grew past the 64 bytes allocated by the debugger   |
+| `90`  | NO ACTIVE PROGRAM                    | there is no program running on the drive debugger; start one with `g address`                                                               |
+| `91`  | BREAKPOINT IN ROM                    | a drive breakpoint was attempted to be set in the drive's ROM, but a `BRK` instruction cannot be installed there                            |
+| `92`  | DRIVE NEEDS ABS ORIGIN               | `.DRIVE` or `.ENDDRIVE` was used outside an absolute (`.ORG`) context, e.g. before any `.ORG` or inside a `.SEG`                            |
+| `93`  | NESTED .DRIVE                        | a `.DRIVE` directive was encountered inside another `.DRIVE` block                                                                          |
+| `94`  | ENDDRIVE WITH NO DRIVE               | an `.ENDDRIVE` directive was encountered, but it has no matching `.DRIVE` directive                                                         |
+| `95`  | UNCLOSED .DRIVE                      | a `.DRIVE` block was not closed with a matching `.ENDDRIVE`                                                                                 |
+| `96`  | TOO MANY UNITS                       | an assembly from the monitor would add a unit to the debug information, but all 16 units are in use; free one with `unload`                |
+| `97`  | NO SUCH UNIT                         | `unload` was given a unit index or file name that isn't in the debug information; use `units` to list them                                  |
+| `98`  | NO SUCH BREAKPOINT                   | `br` was given a drive breakpoint ID or address that has no breakpoint                                                                      |
+| `99`  | DRIVE DEBUG OFF                      | a drive debugging command (`r`, `z`, `n`, `zo`, etc.) requires the drive debugger to be installed; enable it with `debug on`                |
+| `100` | DRIVE IS BUSY                        | a DOS command was sent to the drive, but a response wasn't received (drive may be running user's code, or something)                        |
+| `101` | VALUE OUT OF RANGE                   | a value was given outside allowed range                                                                                                     |

@@ -1923,6 +1923,7 @@ SET_CUR_BANK FINAL_BANK_LINKER
 ;  - link::no_debug_info: nonzero to omit local symbols and line mappings
 ; OUT:
 ;  - .C: set on error
+;  - .A: error code on failure
 ;  - image::mode: IMAGE_MODE_READY on success, IMAGE_MODE_BUILDING on failure
 .export __link_link
 .proc __link_link
@@ -1942,7 +1943,9 @@ SET_CUR_BANK FINAL_BANK_LINKER
 	; labels (global symbol table)
 	; debug info (global debug info)
 	CALLMAIN lbl::clr
-	CALLMAIN dbgi::init
+
+	; clear debug info and open the main unit (closed when next read)
+	CALL FINAL_BANK_DEBUG, dbgi::init_main
 
 	jsr init_segments
 	ldxy #fragments

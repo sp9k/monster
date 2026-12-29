@@ -365,6 +365,62 @@ err_no_linked_image:
 ; .byte "no linked image",0
 .byte $73,$db,$62,$4e,$59,$44,$da,$4d,$9,$c5,$0
 
+err_debugger_not_installed:
+; .byte "debugger not installed",0
+.byte $21,$42,$a9,$c7,$2c,$9b,$73,$d4,$da,$4e,$9d,$1,$63,$5,$20,$0
+
+err_drive_stack_overflow:
+; .byte "drive stack overflow",0
+.byte $24,$89,$b1,$5b,$9d,$1,$1a,$db,$7d,$85,$91,$8c,$7d,$c0
+
+err_no_active_program:
+; .byte "no active program",0
+.byte $73,$db,$8,$d4,$4d,$85,$dc,$12,$79,$d2,$b,$40
+
+err_breakpoint_in_rom:
+; .byte "breakpoint in rom",0
+.byte $14,$85,$a,$d0,$7a,$4e,$a6,$c9,$76,$d2,$7b,$40
+
+err_drive_not_absolute:
+; .byte "drive needs abs origin",0
+.byte $24,$89,$b1,$5b,$71,$45,$24,$db,$08,$93,$db,$d2,$49,$c9,$70,$00
+
+err_nested_drive:
+; .byte "nested .drive",0
+.byte $71,$53,$a1,$44,$df,$04,$92,$56,$28,$00
+
+err_enddrive_without_drive:
+; .byte "enddrive with no drive",0
+.byte $2b,$84,$24,$89,$b1,$5b,$ba,$54,$46,$ce,$7e,$c4,$92,$56,$28,$00
+
+err_unclosed_drive:
+; .byte "unclosed .drive",0
+.byte $ab,$83,$63,$d3,$29,$1b,$e1,$12,$4d,$85,$00
+
+err_too_many_units:
+; .byte "too many units",0
+.byte $a3,$cf,$db,$41,$76,$5b,$ab,$89,$a4,$c0
+
+err_unknown_unit:
+; .byte "no such unit",0
+.byte $73,$db,$9d,$43,$46,$d5,$72,$54,$00
+
+err_no_such_breakpoint:
+; .byte "no such breakpoint",0
+.byte $73,$db,$9d,$43,$46,$c2,$91,$41,$5c,$0f,$4b,$94,$00
+
+err_drive_debug_off:
+; .byte "drive debug off",0
+.byte $24,$89,$b1,$5b,$21,$42,$a9,$db,$79,$86,$0
+
+err_drive_busy:
+; .byte "drive is busy",0
+.byte $24,$89,$b1,$5b,$4c,$db,$15,$53,$c8,$0
+
+err_out_of_range:
+; .byte "value out of range",0
+.byte $b0,$4c,$a9,$5b,$7d,$54,$db,$c6,$dc,$81,$71,$c5,$0
+
 .linecont +
 .define errors \
 	err_unknown_err, \
@@ -454,7 +510,21 @@ err_no_linked_image:
 	err_sid_address, \
 	err_expression_too_complex, \
 	err_disk_full, \
-	err_no_linked_image
+	err_no_linked_image, \
+	err_debugger_not_installed, \
+	err_drive_stack_overflow, \
+	err_no_active_program, \
+	err_breakpoint_in_rom, \
+	err_drive_not_absolute, \
+	err_nested_drive, \
+	err_enddrive_without_drive, \
+	err_unclosed_drive, \
+	err_too_many_units, \
+	err_unknown_unit, \
+	err_no_such_breakpoint, \
+	err_drive_debug_off, \
+	err_drive_busy, \
+	err_out_of_range
 .linecont -
 errorslo: .lobytes errors
 errorshi: .hibytes errors
