@@ -128,3 +128,13 @@ DONE:
 MSG:
 .DB "HELLO WORLD!",0
 ```
+
+## AI DISCLOSURE
+
+I have a complicated relationship with AI, especially as it pertains to this project.  I spent years toiling by
+hand to implement the first iterations of Monster, but I've decided that ultimately my goal is to build
+the best native 6502 IDE I can with whatever tools available.
+
+The last commit made before implementing AI tools, which you'll find to be still fully recognizable compared to the current state, is
+[`7cd02f1e3bc1e39403f4640c23d0b6b17a8277c3`](https://github.com/gummyworm/monster/commit/7cd02f1e3bc1e39403f4640c23d0b6b17a8277c3)
+(July 5, 2026).
