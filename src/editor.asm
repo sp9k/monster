@@ -5884,7 +5884,15 @@ clear_message = text::clrinfo
 ; command or replace mode
 @del_rep:
 	; if we're replacing (or in r/o mode), just move left if we can
-	jmp ccleft
+	jsr ccleft
+	bcc @done
+
+	; at start of line: move to end of previous line
+	jsr ccup
+	bcs @done
+	jmp end_of_line
+
+@done:	rts
 .endproc
 
 ;*******************************************************************************
