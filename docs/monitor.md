@@ -265,8 +265,12 @@ clears the drive breakpoints and any stopped program.
 
 ##### Limitations
 
-Debugging on the drive requires quite a few considerations.  To minimize your
-chance of destroying your data, make sure to understand and heed the following limitations.
+Debugging a remote mechanical device like a floppy drive is a complex undertaking,
+and it requires some careful considerations on your part.  Unlike when you debug
+on your Vic-20, which virtualizes essentially all the state while you debug,
+the disk drive has very scarce resources that must be shared.  It is also particularly
+sensitive to timing due to the physical nature of a spinning disk. To minimize your
+chance of destroying data, make sure to understand and heed the following limitations.
 
 - Simulation takes a few DOS commands per instruction that misses the
   monitor's small cache of drive memory, so `t`, `n`, and `zo` are far
