@@ -29,6 +29,16 @@ __ultimem_bank: .byte 0
 .proc __ultimem_select_prog00
 	; bank in the area containing prog00
 	lda #SIMRAM_00_BANK
+	; fall through to __ultimem_select_blk5
+.endproc
+
+;*******************************************************************************
+; SELECT BLK5
+; Maps the given RAM bank to BLK5, leaving all other regions as is
+; IN:
+;  - .A: the RAM bank to map to BLK5
+.export __ultimem_select_blk5
+.proc __ultimem_select_blk5
 	sta $9ffe
 	lda #$d5
 	sta $9ff2

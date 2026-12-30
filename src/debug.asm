@@ -1160,10 +1160,7 @@ __debug_step:
 .ifdef ultimem
 @BLK5_OFFSET=$a000-$2000
 	; bank in the area containing prog00
-	lda #SIMRAM_00_BANK
-	sta $9ffe
-	lda #$d5
-	sta $9ff2
+	jsr ultim::select_prog00
 
 	; save BRK/NMI vectors
 	ldx #DBGVECS_SIZE-1
@@ -1259,10 +1256,7 @@ __debug_step:
 .ifdef ultimem
 @BLK5_OFFSET=$a000-$2000
 	; bank in the area containing prog00
-	lda #SIMRAM_00_BANK
-	sta $9ffe
-	lda #$d5
-	sta $9ff2
+	jsr ultim::select_prog00
 
 	ldx #$00
 :	lda prog00+@BLK5_OFFSET,x
@@ -1310,9 +1304,7 @@ __debug_step:
 .ifdef ultimem
 	; bank in the area containing dbg00
 	lda #SIMDBG_BANK
-	sta $9ffe
-	lda #$d5
-	sta $9ff2
+	jsr ultim::select_blk5
 .endif
 	ldx #$00
 :	lda dbg00,x
@@ -1324,13 +1316,10 @@ __debug_step:
 	sta __debug_user_program_active
 
 .ifdef ultimem
-	; reset BLK5 RAM area
-	lda #$04
-	sta $9ffe
-	lda #$55
-	sta $9ff2
-.endif
+	jmp ultim::reset_blk5
+.else
 	rts
+.endif
 .endproc
 
 ;*******************************************************************************
@@ -1342,11 +1331,9 @@ __debug_step:
 .proc __debug_restore_debug_low
 @ret=mem::sparevec
 .ifdef ultimem
-	; bank in the area containing prog00
+	; bank in the area containing dbg00
 	lda #SIMDBG_BANK
-	sta $9ffe
-	lda #$d5
-	sta $9ff2
+	jsr ultim::select_blk5
 .endif
 	stxy @ret
 
@@ -1388,11 +1375,9 @@ __debug_step:
 @zp=dbg00
 @ret=mem::sparevec
 .ifdef ultimem
-	; bank in the area containing prog00
+	; bank in the area containing dbg00
 	lda #SIMDBG_BANK
-	sta $9ffe
-	lda #$d5
-	sta $9ff2
+	jsr ultim::select_blk5
 .endif
 
 	stxy @ret

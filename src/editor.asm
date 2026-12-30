@@ -71,6 +71,8 @@
 .include "watches.inc"
 .include "zeropage.inc"
 
+.import sync_x
+
 .macpack longbranch
 
 .ifdef vic20
@@ -383,8 +385,8 @@ main:	CALL FINAL_BANK_SYMBOLS, idle::poll
 .proc draw_status_bar
 @draw:	; redraw status row
 	ldx status_row
-	lda mem::rowcolors_idx,x
-	cmp #COLOR_RVS
+	lda mem::rowcolors,x
+	cmp gprefs::reverse_color
 	beq :+
 	lda #COLOR_RVS
 	jsr draw::hline
@@ -1964,16 +1966,6 @@ cancel = enter_command
 .endproc
 
 ;*******************************************************************************
-; APPEND_TO_LINE
-; Moves the cursor to the end of the line and enters INSERT mode
-.proc append_to_line
-	jsr enter_insert
-@l0:	jsr src::right
-	bcc @l0
-	jmp sync_cur
-.endproc
-
-;*******************************************************************************
 ; APPEND_CHAR
 ; Moves the cursor after the current character and enters INSERT mode
 .proc append_char
@@ -1999,6 +1991,14 @@ cancel = enter_command
 .endproc
 
 ;*******************************************************************************
+; APPEND_TO_LINE
+; Moves the cursor to the end of the line and enters INSERT mode
+.proc append_to_line
+	jsr enter_insert
+	; fall through to end_of_line
+.endproc
+
+;*******************************************************************************
 ; END_OF_LINE
 ; Moves the cursor to the end of the current line
 .proc end_of_line
@@ -2012,23 +2012,13 @@ cancel = enter_command
 ; Moves the cursor to the last empty line. Empty lines are used as logical
 ; separators
 .proc prev_empty_line
-@target=zp::editortmp
-	jsr src::currline
-	stxy @target
-
-	; locate the previous empty line
 	jsr src::pushp
-	jsr src::home
-@l0:	decw @target
-	jsr src::up
-	bcs @move
+@l0:	jsr src::up
+	bcs goto_src_pos
 	jsr src::after_cursor
 	cmp #$0d
 	bne @l0
-
-@move:	jsr src::popgoto
-	ldxy @target
-	jmp jump_line
+	beq goto_src_pos	; branch always
 .endproc
 
 ;*******************************************************************************
@@ -2036,23 +2026,95 @@ cancel = enter_command
 ; Moves the cursor to the next empty line. Empty lines are used as logical
 ; separators
 .proc next_empty_line
-@target=zp::editortmp
-	jsr src::currline
-	stxy @target
-
-	; locate the next empty line
 	jsr src::pushp
-
 @l0:	jsr src::down
-	bcs @move
-	incw @target
+	bcs goto_src_pos
 	jsr src::after_cursor
 	cmp #$0d
 	bne @l0
+	; fall through to goto_src_pos
+.endproc
 
-@move:	jsr src::popgoto
-	ldxy @target
-	jmp jump_line
+;*******************************************************************************
+; GOTO SRC POS
+; Restores the last pushed source position and moves the cursor to the line
+; and column the source was at before restoring
+.proc goto_src_pos
+@line=r8
+@col=rd
+	jsr src::currline
+	stxy @line
+	lda zp::srcx
+	sta @col
+
+	jsr src::popgoto
+	jsr jumps::begin
+	ldxy @line
+	lda @col
+	jsr goto_line_col
+	jmp jumps::commit
+.endproc
+
+;*******************************************************************************
+; MATCH BRACKET
+; Moves the cursor to the corresponding matching bracket from the one under the
+; cursor. This is either the  '(', ')', or '[', and ']' pair
+.proc match_bracket
+@depth=ra
+@open=rb
+@close=rc
+@fwd=re
+	jsr src::after_cursor
+	ldy #$03
+
+	; check if cursor is on a bracket
+:	cmp @brackets,y
+	beq @init
+	dey
+	bpl :-
+	rts			; not on a bracket
+
+@init:	; get the bracket that pairs with the one under the cursor
+	sta @open
+	tya
+	eor #$02
+	tay
+	lda @brackets,y
+	sta @close
+	tya
+	and #$02
+	sta @fwd		; nonzero if pair is a closer (scan forward)
+
+	lda #$01
+	sta @depth
+	jsr src::pushp
+
+; seek forward until the bracket's nesting depth reaches 0
+@l0:	lda @fwd
+	bne @next
+	jsr src::prev
+	bcs @notfound
+	bcc @chk		; branch always
+@next:	jsr src::next
+@chk:	jsr src::after_cursor
+	bcs @notfound
+	cmp @open
+	bne :+
+	inc @depth
+:	cmp @close
+	bne @l0
+	dec @depth
+	bne @l0
+
+	jsr sync_x
+	jmp goto_src_pos
+
+@notfound:
+	jsr src::popgoto
+	jmp beep::short
+
+; opening bracket followed by their matching closing bracket in same order
+@brackets: .byte "([)]"
 .endproc
 
 ;*******************************************************************************
@@ -5041,7 +5103,7 @@ clear_message = text::clrinfo
 	bcs @done		; non-printing
 	.endif
 
-	cmp #' '
+:	cmp #' '
 	bne @write
 	lda autoindent
 	beq @space
@@ -6362,39 +6424,19 @@ banner_marker: .byte ";;;",0
 	bpl :--
 
 @srcfixed:
-	inc @cnt	; set @cnt back to 0
-
-	; source cursor is now at the start of the matched word
-	; find the x-offset in the line by retreating til newline
-	jsr src::atcursor
-	cmp #$0d
-	beq @move
-
-	; count the number of characters we are from the previous newline
-:	jsr src::prev
-	bcs @move
-	inc @cnt
-	cmp #$0d
-	bne :-
+	; source cursor is now at the start of the matched word, get its column
+	jsr sync_x
+	lda zp::srcx
+	sta @cnt
 
 	; move to the line containing the search word
-@move:	jsr src::popgoto	; restore old source position
+	jsr src::popgoto	; restore old source position
 	jsr jumps::begin	; add a jump point
 	jsr unblank
 	ldxy @target
-	jsr edit_gotoline	; go to the new line
-
-	jsr src::home
 	lda @cnt
-	jsr gotoindex
-
-	; move source cursor to the correct offset
-	lda @cnt
-	beq @done
-:	jsr src::next
-	dec @cnt
-	bne :-
-@done:	jmp jumps::commit
+	jsr goto_line_col	; go to the matched line and column
+	jmp jumps::commit
 .endproc
 
 ;*******************************************************************************
@@ -7120,7 +7162,6 @@ report_error = alert::show
 .proc jump_to
 @column=r0
 @buffer=r3
-@remaining=zp::editortmp
 	sta @buffer
 	lda @column
 	pha
@@ -7145,6 +7186,19 @@ report_error = alert::show
 	tay
 	pla
 	tax
+	pla
+	; fall through to goto_line_col
+.endproc
+
+;*******************************************************************************
+; GOTO LINE COL
+; Moves the cursor to the given line and character column
+; IN:
+;  - .XY: destination line
+;  - .A:  destination column (clamped to the line length)
+.proc goto_line_col
+@remaining=zp::editortmp
+	pha
 	jsr edit_gotoline
 	jsr src::home
 	pla
@@ -7630,6 +7684,7 @@ ro_commands:
 	.byte $24		; $ (end of line)
 	.byte $5b		; [ (previous empty line)
 	.byte $5d		; ] (next empty line)
+	.byte $25		; % (matching bracket)
 	.byte $0d		; RETURN (go to start of next line)
 	.byte $7a		; z (move screen prefix)
 	.byte K_FIND		; / (find)
@@ -7650,7 +7705,8 @@ numcommands=*-commands
 	dirview, ccleft, ccright, ccup, ccdown, endofword, \
 	beginword, word_advance, home_col, last_line, \
 	home_line, ccdel, ccright, goto_end, goto_start, find_next, find_prev, \
-	end_of_line, prev_empty_line, next_empty_line, begin_next_line, \
+	end_of_line, prev_empty_line, next_empty_line, match_bracket, \
+	begin_next_line, \
 	command_move_scr, \
 	command_find, get_command, help::show
 .linecont -

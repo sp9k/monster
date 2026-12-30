@@ -8,6 +8,7 @@ ULTIMEM_ULTIMEM_INC = 1
 .import __ultimem_pop_bank
 .import __ultimem_select_bank
 .import __ultimem_select_prog00
+.import __ultimem_select_blk5
 .import __ram_memcpy
 .import __ram_copy_line
 .import __ram_load_byte
@@ -33,6 +34,7 @@ ULTIMEM_ULTIMEM_INC = 1
 	init            = __ultimem_init
 	reset_blk5      = __ultimem_reset_blk5
 	select_prog00   = __ultimem_select_prog00
+	select_blk5     = __ultimem_select_blk5
 .endscope
 
 ;*******************************************************************************
