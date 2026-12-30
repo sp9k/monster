@@ -552,6 +552,7 @@ The following keys are handled in command mode.
 | {c64-keys}`Shift + ;`                      | `NEXT BLOCK `| moves to the next empty line or end of file if there isn't one                          |
 | {c64-keys}`Ctrl + :`                       | `PREV BANNER`| moves to the previous comment banner - `;;;;;;;...`                                     |
 | {c64-keys}`Ctrl + ;`                       | `NEXT BANNER`| moves to the next comment banner - `;;;;;;;...`                                         |
+| {c64-keys}`%`                              | `MATCH PAREN`| moves to the matching parentheses under the cursor, '(' or ')' or bracket: '[' or ']'   |
 
 ### Undo and redo
 
