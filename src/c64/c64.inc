@@ -5,6 +5,10 @@ C64_C64_INC = 1
 BASIC_ROM_BASE = $a000
 BASIC_ROM_COS  = $e264
 
+; mask of each bit 0-7 ($01, $02, ... $80)
+.import __ram_bit_masks
+BIT_MASKS = __ram_bit_masks
+
 .import select_bank_linker
 .import select_bank_symbols
 .import select_bank_symbol_names

@@ -301,9 +301,11 @@ chance of destroying your data, make sure to understand and heed the following l
   if the DOS isn't already using the buffer (`$0700` never is).  The
   channel is closed when the program exits or the drive or page changes.
 - Other disk I/O while a program is stopped uses the DOS's free buffers
-  (`$0300`-`$06ff`) and may overwrite drive code there.  This includes the
-  source view loading a file that isn't open in the editor, so open the drive
-  code's source file before debugging it.
+  (`$0300`-`$06ff`) and may overwrite drive code there.  The source view is
+  the exception: when it loads a file that isn't open in the editor, the
+  monitor first saves the drive pages holding code assembled with `.DRIVE`
+  (up to 8 pages) and writes them back afterwards.  Drive code without
+  debug information, and code beyond those 8 pages, is not protected.
 - A program run natively (`g`) that never returns can
   only be stopped by resetting the drive (power it off and on, or press its
   reset button if it has one).

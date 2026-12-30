@@ -15,6 +15,7 @@
 .include "debug.inc"
 .include "debuginfo.inc"
 .include "draw.inc"
+.include "drvdbg.inc"
 .include "gui.inc"
 .include "guis.inc"
 .include "monitorcmd.inc"
@@ -1032,18 +1033,30 @@ view_line  = zp::debuggertmp+6
 ;*******************************************************************************
 ; UPDATE DRIVE VIEW
 ; Updates the source view above the monitor window to follow the stopped
-; drive program's PC (in the drive's address space)
+; drive program's PC (in the drive's address space).  The drive code is saved
+; around the update and written back to the drive afterwards
 ; IN:
 ;   - .XY: the drive program's PC
+; OUT:
+;   - .A: error code on failure
+;   - .C: set if the drive code couldn't be saved or written back
 .export __monitor_update_drive_view
 .proc __monitor_update_drive_view
 	CALL FINAL_BANK_DEBUG, dbgi::addr2line_drive
-	bcs @done		; PC isn't in any drive code's lines
+	bcs @none		; PC isn't in any drive code's lines
 	sta view_file
 	stxy view_line
 	lda #$80
 	sta view_drive
-	jmp update_view
+
+	; save the drive code that loading the line's file may overwrite
+	lda view_file
+	CALL FINAL_BANK_DRVDBG, drvdbg::save_code
+	bcs @done
+	jsr update_view
+	JUMP FINAL_BANK_DRVDBG, drvdbg::restore_code
+
+@none:	clc
 @done:	rts
 .endproc
 

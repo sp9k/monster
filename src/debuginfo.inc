@@ -29,6 +29,7 @@
 .import __debug_drive_space
 .import __debug_addr2line_drive, __debug_line2addr_drive
 .import __debug_drive_has_line
+.import __debug_drive_pages
 .import __debug_begin_unit, __debug_end_unit, __debug_unload_unit
 .import __debug_get_unit, __debug_find_unit, __debug_init_main
 
@@ -75,6 +76,7 @@ UNIT_NO_FILE = $ff	; begin_unit: take file ID from unit's first block
 	addr2line_drive = __debug_addr2line_drive
 	line2addr_drive = __debug_line2addr_drive
 	drive_has_line  = __debug_drive_has_line
+	drive_pages     = __debug_drive_pages
 
 	; debug-info units.  Direct entries in FINAL_BANK_DEBUG
 	; (use CALL/JUMP FINAL_BANK_DEBUG, not CALLMAIN)

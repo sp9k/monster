@@ -10,6 +10,12 @@ FINAL_BANK_MAIN = $00
 .segment "DATA"
 
 ;*******************************************************************************
+; BIT MASKS
+; Mask of each bit 0-7, readable from resident and banked code
+.export __ram_bit_masks
+__ram_bit_masks: .byte $01, $02, $04, $08, $10, $20, $40, $80
+
+;*******************************************************************************
 ; EXECUTION CONTEXT
 ; The $01 value for the current execution context.  Resident code runs with
 ; all RAM visible ($34); on the cartridge build the banked subsystems run with

@@ -8,6 +8,8 @@ DRVDBG_INC = 1
 .import __drvdbg_command
 .import __drvdbg_get_pc
 .import __drvdbg_remove_bp
+.import __drvdbg_restore_code
+.import __drvdbg_save_code
 .import __drvdbg_sim_load
 .import __drvdbg_sim_store
 .endif
@@ -38,14 +40,16 @@ DRV_CMD_ARG    = $80	; OR'd with the ID when an argument was given
 
 ; procedures reside in FINAL_BANK_DRVDBG
 .scope drvdbg
-	add_bp      = __drvdbg_add_bp
-	add_frag    = __drvdbg_add_frag
-	clear_frags = __drvdbg_clear_frags
-	command     = __drvdbg_command
-	get_pc      = __drvdbg_get_pc
-	remove_bp   = __drvdbg_remove_bp
-	sim_load    = __drvdbg_sim_load
-	sim_store   = __drvdbg_sim_store
+	add_bp       = __drvdbg_add_bp
+	add_frag     = __drvdbg_add_frag
+	clear_frags  = __drvdbg_clear_frags
+	command      = __drvdbg_command
+	get_pc       = __drvdbg_get_pc
+	remove_bp    = __drvdbg_remove_bp
+	restore_code = __drvdbg_restore_code
+	save_code    = __drvdbg_save_code
+	sim_load     = __drvdbg_sim_load
+	sim_store    = __drvdbg_sim_store
 .endscope
 
 .endif

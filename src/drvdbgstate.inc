@@ -99,6 +99,13 @@ OP_NOP   = $ea
 	vn      .byte		; bytes in the chunk read from the drive
 	vj      .byte		; index of the next byte in the chunk
 	vdiffs  .byte		; differences found
+
+	; drive code saved around a file load (see drvdbg::save_code)
+	smask   .dword		; saved pages (bits as in dbgi::drive_pages)
+	sdir    .byte		; bit 7 set: write saved pages back to drive
+	spage   .byte		; page being transferred
+	soff    .byte		; offset of the chunk in the page
+	sleft   .byte		; pages that can still be transferred
 .endstruct
 
 ; scratch RAM visible to the debugger's bank (see mem::spare)
@@ -143,6 +150,11 @@ w_vfrag   = work+State::vfrag
 w_vn      = work+State::vn
 w_vj      = work+State::vj
 w_vdiffs  = work+State::vdiffs
+w_smask   = work+State::smask
+w_sdir    = work+State::sdir
+w_spage   = work+State::spage
+w_soff    = work+State::soff
+w_sleft   = work+State::sleft
 
 ;*******************************************************************************
 ; SHARED PROCEDURES

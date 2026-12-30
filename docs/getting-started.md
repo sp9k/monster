@@ -122,6 +122,9 @@ you that the assembly was completed along with the address range it occupies.
 A successful assembly reports the address range that the program occupies.
 ```
 
+
+#### Debugging
+
 With the program in memory, it's time to debug it!
 
 To enter the debugger, press {c64-keys}`C= + D`.  This will launch the debugger, a major component of Monster.
@@ -187,6 +190,45 @@ Note that the `*` indicator in the status bar has vanished.
 If you're still not convinced that your program is safe, you can confirm by pressing {c64-key}`Minus` while in **command mode**
 to bring up a **directory viewer**.  If all is well you should see your new program among
 the other files on your disk.
+
+#### Debugging with the monitor
+
+An alternative text interface can also be used for debugging, the monitor.  The monitor
+is a major component of Monster, in fact where the MON in MONster comes from.  You may
+be familiar with monitors already as they are ubiquitous tools in native 8-bit development, and,
+in many historical cases, the only option available.
+
+Try starting a debug session of your program again ({c64-keys}`C= + d`), and this time,
+upon entry, open Monster's monitor by pressing {c64-key}`f7`.  This will open a window at
+the bottom of the display containing a command prompt.
+
+To step through code in the monitor enter `z` into the prompt and press {c64-keys}`Return`.
+You should see a list of the register contents displayed.  These are the new values of the
+registers after stepping past the first instruction.  Also note that the editor is updated
+the same as if we were debugging using the visual interface, the cursor has now been
+updated to the new instruction the debugger is stopped at.
+
+You can also step _over_ instructions in the monitor as you can in the visual debugger.  To
+do this, use the `zo` (step over) command.  If you are executing the same instruction many
+times in sequence, you can recall them from a stored _history_, which can be navigated to
+using the cursor up/down keys. Press the up cursor key a few times and note that your previously
+entered commands can be recalled.
+
+To bring us up to parity with what we've covered in the visual debugger so far, we should
+also cover the `y` command (step out).  This does the same thing as its visual debugger
+counterpart.
+
+Where the monitor gets more interesting is in some of its features that are not available in
+the visual debugger.  For example, breakpoints and watches can be added in more sophisticated
+ways than they can in the editor.  Try entering `was $1000 $2000`.  This will create a watch
+that triggers whenever a value is _stored_ (that's the `s` in `wa`) to any address in the
+range $1000-$2000.
+
+This was just a tast of the monitor's capabilities, but just
+remember it if you come across a situation where you wish you had a bit more control.
+There's a good chance the monitor provides it.  Check out the monitor reference in this manual
+to see the full list of commands.
+
 
 ---
 

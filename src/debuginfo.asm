@@ -144,6 +144,7 @@ debuginfo_end:
 .export __debug_drive_space
 .export __debug_addr2line_drive, __debug_line2addr_drive
 .export __debug_drive_has_line
+.export __debug_drive_pages
 .export __debug_begin_unit, __debug_end_unit, __debug_unload_unit
 .export __debug_init_main
 .export __debug_get_unit, __debug_find_unit
@@ -179,6 +180,7 @@ __debug_drive_space     = drive_space
 __debug_addr2line_drive = addr2line_drive
 __debug_line2addr_drive = line2addr_drive
 __debug_drive_has_line  = drive_has_line
+__debug_drive_pages     = drive_pages
 __debug_begin_unit      = begin_unit
 __debug_init_main       = init_main
 __debug_end_unit        = end_unit
@@ -902,6 +904,79 @@ space:	ror			; .C -> bit 7: address space to search
 	lda #$80
 	sec			; .A becomes $c0: drive space, range only
 	jmp line2addr::space
+.endproc
+
+;*******************************************************************************
+; DRIVE PAGES
+; Builds a mask of the drive RAM pages ($00-$1f) that hold the code of blocks
+; assembled inside .DRIVE (SEG_DRIVE)
+; OUT:
+;  - r4-r7: bitfield of drive pages (bit 0 of r4 is page $00, bit 7 of r7 is $1f)
+.proc drive_pages
+@last=r0
+@cnt=r2
+@page=r3
+@mask=r4
+	lda #$00
+	sta @mask
+	sta @mask+1
+	sta @mask+2
+	sta @mask+3
+	lda numblocks
+	sta @cnt
+
+@next:	ldx @cnt
+	beq @done
+	dex
+	stx @cnt
+	txa
+	jsr get_block_by_id
+	lda seg_id
+	cmp #SEG_DRIVE
+	bne @next
+
+	; skip empty blocks (blockstop <= blockstart)
+	lda blockstop
+	sec
+	sbc blockstart
+	tax
+	lda blockstop+1
+	sbc blockstart+1
+	bcc @next
+	bne :+
+	txa
+	beq @next
+
+:	; get page of the block's last byte (blockstop-1)
+	lda blockstop
+	cmp #$01
+	lda blockstop+1
+	sbc #$00
+	sta @last
+	lda blockstart+1
+	sta @page
+
+	; set the bit of each page from the first to the last
+@mark:	lda @page
+	cmp #$20
+	bcs @next		; past the highest page in the mask
+	and #$07
+	tax
+	lda @page
+	lsr
+	lsr
+	lsr
+	tay
+	lda BIT_MASKS,x
+	ora @mask,y
+	sta @mask,y
+	lda @page
+	cmp @last
+	beq @next
+	inc @page
+	bne @mark		; branch always
+
+@done:	rts
 .endproc
 
 ;*******************************************************************************

@@ -1026,6 +1026,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	; follow the PC in the source view
 	stxy __dbgcmd_default_addr
 	jsr mon::update_drive_view
+	bcs @ret
 
 	; show the instruction at the PC (now the default address)
 	lda #$00

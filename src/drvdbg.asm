@@ -41,6 +41,8 @@ DRVDBG_IMPL = 1
 .include "onerom/onerom.inc"
 .include "ram.inc"
 .include "sim6502.inc"
+.include "source.inc"
+.include "target.inc"
 .include "util.inc"
 .include "zeropage.inc"
 
@@ -70,6 +72,7 @@ MAX_FRAGS        = 8		; drive code fragments that can be verified
 FRAG_SIZE        = 6		; drive address, host address, length
 FRAG_HEADER_SIZE = 3		; magic and count
 MAX_DIFFS        = 16		; differences shown before verify gives up
+MAX_SAVED        = 8		; pages of drive code saved around a file load
 
 RESERVE_SA   = $0e		; secondary address of the "#n" channel
 MAX_RES_PAGE = $07		; highest page that is a DOS buffer (#4)
@@ -127,6 +130,12 @@ state: .res .sizeof(State)
 ; entries of: drive address, host address, and length
 frag_hdr:  .res FRAG_HEADER_SIZE
 frag_tab:  .res MAX_FRAGS*FRAG_SIZE
+
+;*******************************************************************************
+; SAVED
+; Copy of the drive's pages of drive code while the source view loads a file
+; (see SAVE CODE)
+saved: .res MAX_SAVED*256
 
 BANKED_SEG "DRVDBG", FINAL_BANK_DRVDBG
 
@@ -1416,6 +1425,195 @@ relocs:
 .endproc
 
 ;*******************************************************************************
+; SAVE CODE
+; Saves the drive pages that hold drive code (.DRIVE blocks) to the host ONLY IF
+; the source view will load the given file from disk while a program is
+; stopped.  A file load takes the DOS's free buffers, which may hold the code.
+; RESTORE CODE writes the pages back
+; IN:
+;   - .A: file ID of the line the source view will show
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.export __drvdbg_save_code
+.proc __drvdbg_save_code
+@mask=r4
+	jsr load_state
+	pha
+	jsr clear_smask
+
+	; check if the program is stopped
+	lda w_stopped
+	beq @none		; not stopped -> DOS won't respond, quit
+	lda w_debug
+	cmp #DBG_STUB
+	bne @none
+
+	; if the editor is hidden, don't bother loading source (it's not visible)
+	lda mon::windowed	; monitor maximized?
+	beq @none		; yes -> done
+	lda zp::editor_height
+	cmp #$ff		; hidden?
+	beq @none		; yes -> done
+
+	; check if the file is already loaded
+	pla
+	CALL FINAL_BANK_DEBUG, dbgi::scratch_buffer
+	bcc @ok
+	CALLMAIN dbgi::get_filename
+	bcs @ok				; file has no name: nothing is loaded
+	CALLMAIN src::buffer_by_name
+	bcc @ok
+
+	; get the pages of drive code, except the zp, stack, and command pages
+	CALL FINAL_BANK_DEBUG, dbgi::drive_pages
+	lda @mask
+	and #<~((1<<MIN_PAGE)-1)
+	sta w_smask
+	lda @mask+1
+	sta w_smask+1
+	lda @mask+2
+	sta w_smask+2
+	lda @mask+3
+	sta w_smask+3
+
+	; read the pages into the save area
+	clc
+	jsr xfer_pages
+	bcc @done
+
+	; nothing is restored if the pages couldn't all be saved
+	pha
+	jsr clear_smask
+	pla
+	sec
+	bcs @done		; branch always
+
+@none:	pla
+@ok:	clc
+@done:	jmp save_state
+.endproc
+
+;*******************************************************************************
+; RESTORE CODE
+; Writes the pages saved by SAVE CODE back to the drive
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.export __drvdbg_restore_code
+.proc __drvdbg_restore_code
+	jsr load_state
+	sec
+	jsr xfer_pages
+	php
+	pha
+	jsr clear_smask
+	pla
+	plp
+	jmp save_state
+.endproc
+
+;*******************************************************************************
+; CLEAR SMASK
+; Clears the mask of saved pages
+.proc clear_smask
+	lda #$00
+	sta w_smask
+	sta w_smask+1
+	sta w_smask+2
+	sta w_smask+3
+	rts
+.endproc
+
+;*******************************************************************************
+; XFER PAGES
+; Copies the pages in w_smask (up to MAX_SAVED, lowest first) between the
+; drive and the save area
+; IN:
+;   - .C:      clear to read the pages from the drive, set to write them back
+;   - w_smask: the pages to copy
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc xfer_pages
+@ptr=r6
+	ror w_sdir
+	jsr begin_io
+	lda #MAX_SAVED
+	sta w_sleft
+	ldxy #saved
+	stxy w_t2
+	lda #$00
+	sta w_spage
+
+	; check if the page's bit is set in the mask
+@page:	lda w_spage
+	and #$07
+	tax
+	lda w_spage
+	lsr
+	lsr
+	lsr
+	tay
+	lda w_smask,y
+	and BIT_MASKS,x
+	beq @nextpage
+	lda w_sleft
+	beq @done		; save area is full
+	dec w_sleft
+	lda #$00
+	sta w_soff
+
+	; copy the page a chunk at a time
+@chunk:	bit w_sdir
+	bmi @write
+
+	; drive -> save area
+	ldx w_soff
+	ldy w_spage
+	lda #CHUNK
+	jsr read_xfer
+	bcs @ret
+	ldxy w_t2
+	stxy @ptr
+	STOREBLK xfer, @ptr, CHUNK
+	jmp @next
+
+	; save area -> drive
+@write:	ldxy w_t2
+	stxy @ptr
+	LOADBLK @ptr, xfer, CHUNK
+	ldx w_soff
+	ldy w_spage
+	lda #CHUNK
+	jsr write_xfer
+	bcs @ret
+
+	; advance to the next chunk of the page and of the save area
+@next:	lda w_t2
+	clc
+	adc #CHUNK
+	sta w_t2
+	bcc :+
+	inc w_t2+1
+:	lda w_soff
+	clc
+	adc #CHUNK
+	sta w_soff
+	bne @chunk
+
+@nextpage:
+	inc w_spage
+	lda w_spage
+	cmp #MAX_PAGE+1
+	bcs @done
+	jmp @page
+
+@done:	clc
+@ret:	rts
+.endproc
+
+;*******************************************************************************
 ; SHOW DIFF
 ; Shows a byte that differs from the drive code's assembled value as
 ; "$<drive address> <drive's value> <assembled value>"
@@ -1474,11 +1672,12 @@ relocs:
 	jsr begin_io
 	jsr release
 	pla
-	beq @done
-	sta w_reserve
+	bcs @done		; old channel is still open
+	beq @done		; no reservation wanted
+	pha
 
 	; open "#<buffer>": buffer n is at page $03+n
-	clc
+	;clc
 	adc #'0'-MIN_PAGE
 	sta xfer+1
 	lda #'#'
@@ -1487,14 +1686,20 @@ relocs:
 	sta xfer+2
 	ldxy #xfer
 	lda #$f0|RESERVE_SA
-	jmp drivemem::channel
+	jsr drivemem::channel
+
+	; record the reservation only if the channel opened
+	pla
+	bcs @done
+	sta w_reserve
 @done:	rts
 .endproc
 
 ;*******************************************************************************
 ; RELEASE OLD
 ; Releases the "#n" channel (if any) on the device the state belonged to
-; before the device changed
+; before the device changed.  The reservation is dropped from the state even
+; if the old device fails to close the channel
 .proc release_old
 	lda w_reserve
 	beq @done
@@ -1506,20 +1711,27 @@ relocs:
 	jsr release
 	pla
 	sta drivemem::device
+
+	; new device has no reservation
+	lda #$00
+	sta w_reserve
 @done:	rts
 .endproc
 
 ;*******************************************************************************
 ; RELEASE
 ; Closes the "#n" channel that reserves the stub's DOS buffer (if any)
+; OUT:
+;   - .C: set if the channel could not be closed
 .proc release
 	lda w_reserve
-	beq @done
+	beq @ok
 	lda #$e0|RESERVE_SA
 	jsr drivemem::channel
 	bcs @done		; close failed: keep w_reserve
 	lda #$00
 	sta w_reserve
+@ok:	clc
 @done:	rts
 .endproc
 
