@@ -121,7 +121,8 @@ the drive's memory, which can eat into precious drive-side resources.
 
 With debugging off, you can still assemble code to the drive, disassemble it (or read the drive's
 memory in other ways), and execute code with the `g` command, which will simply send the appropriate
-`M-E` DOS command to run it. The monitor will not wait for `g` execution to complete in this mode.
+`M-E` DOS command to run it. The monitor will not wait for `g` execution to complete in this mode,
+but drive commands will fail with `drive is busy` until the program returns to the DOS.
 
 To enable more robust debugging, use the `debug on` command. This command uploads a RAM debugger,
 a small program that enables stopping, stepping, and breakpoints. To disable the debugger, use the
@@ -291,7 +292,8 @@ chance of destroying your data, make sure to understand and heed the following l
   these in realtime.
 - The RAM debugger's page must not be used by the program or by the DOS.  Use
   `debug page` to move it (`$03`-`$1f`; pages above `$07` exist only on the
-  1581).  The default, `$0300` (buffer 0), is the buffer the DOS allocates
+  1581, and will be rejected on other drives).  The page can't be changed while a
+  program is running.  The default, `$0300` (buffer 0), is the buffer the DOS allocates
   last; file I/O takes buffers from the top down.  Avoid `$0700` on the
   1541/1571: it holds the disk's BAM, and a disk write after the RAM debugger
   replaced it would write the RAM debugger to the disk as the BAM.
@@ -305,7 +307,11 @@ chance of destroying your data, make sure to understand and heed the following l
   the exception: when it loads a file that isn't open in the editor, the
   monitor first saves the drive pages holding code assembled with `.DRIVE`
   (up to 8 pages) and writes them back afterwards.  Drive code without
-  debug information, and code beyond those 8 pages, is not protected.
+  debug information, code beyond those 8 pages, and the program's data
+  (e.g. a sector it read into a buffer) are not protected.
+- Memory accesses during debugging are handled via a DOS memory command,
+  which uses some zero page addresses as well as the command buffer (`$0200`-`$0229`).
+  Program values there are likely to be clobbered.
 - A program run natively (`g`) that never returns can
   only be stopped by resetting the drive (power it off and on, or press its
   reset button if it has one).

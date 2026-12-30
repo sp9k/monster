@@ -5869,10 +5869,9 @@ clear_message = text::clrinfo
 ; Handles the DEL key
 .proc ccdel
 	jsr src::start
-	bne :+
-	rts			; nothing to delete
+	beq @done		; nothing to delete
 
-:	lda mode
+	lda mode
 	cmp #MODE_COMMAND	; handle COMMAND mode like REPLACE
 	beq @del_rep
 

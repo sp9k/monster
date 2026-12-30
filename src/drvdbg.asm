@@ -61,6 +61,7 @@ SAVE_START = $100-SAVE_SIZE	; offset of the save area in the stub's page
 DEFAULT_PAGE = $03		; stub page used until the user picks one
 MIN_PAGE     = $03		; lowest page ($00-$02: zp/stack/cmds)
 MAX_PAGE     = $1f		; highest page (1581 RAM ends at $1fff)
+MAX_PAGE_2K  = $07		; highest page on the 1541/1571 (2K of RAM)
 
 CHUNK       = 32		; bytes uploaded per M-W
 REGS_LEN    = 25		; length of the full register line
@@ -546,6 +547,14 @@ relocs:
 	pla
 	sta w_device
 	jsr forget
+.ifdef onerom
+	; the new device's ROM monitor must be selected again with "debug on"
+	lda w_debug
+	cmp #DBG_ROM
+	bne @done
+	lda #DBG_OFF
+	sta w_debug
+.endif
 
 @done:	pla
 	tay
@@ -668,7 +677,12 @@ relocs:
 	ldxy w_arg
 	jsr drivemem::exec
 	bcs @ret
+
+	; mark bus busy: the next drive access polls until the program returns
+	lda #$01
+	sta drivemem::busy
 	lda #$00
+	;clc
 	rts
 
 @debug:	jsr start
@@ -1067,22 +1081,33 @@ relocs:
 	lda #$00
 	rts
 
-@set:	lda w_arg+1
+@set:	lda w_running
+	bne @busy
+	lda w_arg+1
 	bne @range
 	lda w_arg
 	cmp #MIN_PAGE
 	bcc @range
 	cmp #MAX_PAGE+1
 	bcs @range
+	jsr check_page
+	bcs @ret
 
-	; set page and abandon the stub and stopped program in the old page
+	; set page and abandon the stub and the stub's stopped program
+	lda w_arg
 	sta w_page
 	lda #$00
 	sta w_loaded
+	lda w_debug
+	cmp #DBG_ROM
+	beq @ok			; ROM monitor's program doesn't use the page
+	lda #$00
 	sta w_stopped
-	;clc
+@ok:	lda #$00
+	clc
 @ret:	rts
 @range:	RETURN_ERR ERR_OUT_OF_RANGE
+@busy:	RETURN_ERR ERR_DRIVE_BUSY
 
 @prefix: .byte "debug page $"
 @prefix_len = *-@prefix
@@ -1811,7 +1836,6 @@ relocs:
 ;   - .C: set on error
 .proc trace
 	ON_ROM onerom::dbg_trace
-	jsr sync_source_bps
 	lda #$ff		; no target
 	sta w_tdepth
 	; fall through to sim_until
@@ -1820,7 +1844,8 @@ relocs:
 ;*******************************************************************************
 ; SIM UNTIL
 ; Simulates the program until it reaches the target PC with the target stack
-; depth, a breakpoint, or its exit, or RESTORE is pressed
+; depth, a breakpoint (including the editor's current drive breakpoints), or
+; its exit, or RESTORE is pressed
 ; IN:
 ;   - w_tpc:    the PC to stop at
 ;   - w_tdepth: the stack depth to stop at ($ff: none)
@@ -1828,6 +1853,8 @@ relocs:
 ;   - .A: ST_STOPPED or ST_EXITED, or error code on failure
 ;   - .C: set on error
 .proc sim_until
+	jsr sync_source_bps
+
 @l0:	jsr step
 	bcs @ret
 	cmp #ST_EXITED
@@ -2049,7 +2076,9 @@ relocs:
 	cpx #$03
 	bcc @l0
 
-	; save PC after the instruction in w_t4
+	; save PC of the instruction in w_t2 and the PC after it in w_t4
+	ldxy w_pc
+	stxy w_t2
 	lda w_pc
 	clc
 	adc w_t1
@@ -2064,11 +2093,20 @@ relocs:
 	lda w_page
 	sta w_pc+1
 	jsr resume_now
-	bcs @ret
+	bcs @fail
 
 	ldxy w_t4
 	stxy w_pc
 	lda #ST_STOPPED
+	rts
+
+	; a program that is still stopped stays at the instruction
+@fail:	ldx w_stopped
+	beq @ret
+	ldx w_t2
+	stx w_pc
+	ldx w_t2+1
+	stx w_pc+1
 @ret:	rts
 .endproc
 
@@ -2211,12 +2249,15 @@ relocs:
 ;*******************************************************************************
 ; RESUME
 ; Runs the program from the registers in the work area until the stub
-; returns to DOS, then reads back its state (see WAIT STOP)
+; returns to DOS, then reads back its state (see WAIT STOP).  The program
+; keeps its stopped state if its registers couldn't be written
 ; OUT:
 ;   - .A: ST_STOPPED, ST_EXITED, or ST_RUNNING (interrupted), or error code
 ;   - .C: set on error
 .proc resume
 	; mark program as not stopped
+	lda w_stopped
+	pha
 	lda #$00
 	sta w_stopped
 	jsr commit
@@ -2228,9 +2269,16 @@ relocs:
 	ldy w_page
 	lda #State::scratch+3-State::pc
 	jsr drivemem::write
-	bcs @ret
+	tax
+	pla
+	bcc @exec
 
-	ldx #<s_resume
+	; restore stopped state and return the error
+	sta w_stopped
+	txa
+	rts
+
+@exec:	ldx #<s_resume
 	ldy w_page
 	jsr drivemem::exec
 	bcs @ret
@@ -2398,17 +2446,9 @@ relocs:
 	lda w_loaded
 	cmp w_page
 	bne @lost
-	ldx #<s_sig
-	ldy w_page
-	lda #$02
-	jsr read_xfer
+	jsr check_sig
 	bcs @ret
-	lda xfer
-	eor #STUB_SIG0
-	bne @lost
-	lda xfer+1
-	eor #STUB_SIG1
-	beq @ret		; .C is still clear from read_xfer
+	beq @ret		; .C clear
 
 @lost:	; stub signature is missing
 	jsr upload
@@ -2426,12 +2466,17 @@ relocs:
 ;*******************************************************************************
 ; UPLOAD
 ; Relocates the stub to its page and writes it to the drive's memory.  The
-; signature is written last
+; signature is written last and read back
 ; OUT:
 ;   - .A: error code on failure
 ;   - .C: set on error
 .proc upload
-	ldx #$00
+	lda w_page
+	jsr check_page
+	bcc @copy
+	rts
+
+@copy:	ldx #$00
 :	lda stub_image,x
 	sta xfer,x
 	inx
@@ -2446,11 +2491,9 @@ relocs:
 	dex
 	bpl :-
 
-	; replace s_swap with an RTS if reset vector is below $c000 (1581)
-	ldxy #$fffd
-	jsr drivemem::load
+	; replace s_swap with an RTS on a 1581
+	jsr is_1581
 	bcs @ret
-	and #$40
 	bne :+
 	lda #OP_RTS
 	sta xfer+s_swap
@@ -2492,8 +2535,72 @@ relocs:
 	lda #$02
 	jsr drivemem::write
 	bcs @ret
+
+	; fail if the signature doesn't read back
+	jsr check_sig
+	bcs @ret
+	bne @bad
 	lda w_page
 	sta w_loaded
+	;clc
+@ret:	rts
+@bad:	RETURN_ERR ERR_DEBUGGER_NOT_INSTALLED
+.endproc
+
+;*******************************************************************************
+; CHECK SIG
+; Checks for the stub's signature at the start of its page
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+;   - .Z: set if the signature is in the page (if .C is clear)
+.proc check_sig
+	ldx #<s_sig
+	ldy w_page
+	lda #$02
+	jsr read_xfer
+	bcs @ret
+	lda xfer
+	eor #STUB_SIG0
+	bne @ret
+	lda xfer+1
+	eor #STUB_SIG1
+@ret:	rts
+.endproc
+
+;*******************************************************************************
+; CHECK PAGE
+; Checks that a page can hold the stub: pages above MAX_PAGE_2K are RAM only
+; on the 1581
+; IN:
+;   - .A: the page
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+.proc check_page
+	cmp #MAX_PAGE_2K+1
+	bcc @ok
+	jsr begin_io
+	jsr is_1581
+	bcs @ret
+	bne @range
+@ok:	clc
+@ret:	rts
+@range:	RETURN_ERR ERR_OUT_OF_RANGE
+.endproc
+
+;*******************************************************************************
+; IS 1581
+; Checks if the drive is a 1581 (its reset vector is below $c000)
+; OUT:
+;   - .A: error code on failure
+;   - .C: set on error
+;   - .Z: set if the drive is a 1581 (if .C is clear)
+.proc is_1581
+	ldxy #$fffd
+	jsr drivemem::load
+	bcs @ret
+	and #$40
 @ret:	rts
 .endproc
 

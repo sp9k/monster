@@ -33,6 +33,11 @@ BLOCK_SIZE = 32			; bytes per cached block (power of 2)
 NUM_BLOCKS = 2			; number of cached blocks
 CACHE_SIZE = BLOCK_SIZE*NUM_BLOCKS
 
+; I/O (and mirrored or unmapped) pages on every drive: $1800-$7fff.  Reads
+; there have side effects, so they are never cached
+IO_FIRST = $18			; first I/O page
+IO_END   = $80			; first page past I/O
+
 CMD_CHANNEL = $6f		; secondary address for command channel (15)
 CMD_BUFFER  = $0200		; address of command buffer in drive's RAM
 
@@ -134,7 +139,8 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 
 ;*******************************************************************************
 ; LOAD
-; Reads a byte of drive memory
+; Reads a byte of drive memory.  RAM and ROM are read and cached a block at a
+; time; an I/O address ($1800-$7fff) is read alone and not cached
 ; IN:
 ;   - .XY: the address in the drive's memory
 ; OUT:
@@ -145,16 +151,12 @@ BANKED_SEG "DRIVEMEM", FINAL_BANK_DRIVEMEM
 	jsr __drivemem_peek
 	bcc @ret
 
-	; is address in the same block as a chip's registers?
+	; is address in I/O space?
 	stxy cmd_addr
-	cpx #BLOCK_SIZE
-	bcs @block
-	tya
-	ldx #num_io_pages-1
-:	cmp io_pages,x
-	beq @io
-	dex
-	bpl :-
+	cpy #IO_FIRST
+	bcc @block
+	cpy #IO_END
+	bcc @io
 
 @block:	; replace the block that was filled least recently
 	lda current
@@ -829,10 +831,3 @@ block_offsets:
 .repeat NUM_BLOCKS, i
 	.byte i*BLOCK_SIZE
 .endrepeat
-
-;*******************************************************************************
-; IO PAGES
-; Pages whose first block contains registers on the 1541 (VIAs at $1800 and
-; $1C00), 1571 (also $2000 and $4000) and 1581 ($4000 and $6000)
-io_pages:	.byte $18, $1c, $20, $40, $60
-num_io_pages = *-io_pages
