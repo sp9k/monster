@@ -46,6 +46,28 @@
 .endmacro
 
 ;*******************************************************************************
+; TRACE SHOW
+; This macro makes the user program's screen visible for the duration of a
+; "trace"
+.macro TRACE_SHOW
+.ifdef ultimem
+	jsr bsp::save_debug_state
+	jsr bsp::restore_prog_visual
+.endif
+.endmacro
+
+;*******************************************************************************
+; TRACE HIDE
+; This macro saves the user program's screen and restores the debugger's after
+; a "trace"
+.macro TRACE_HIDE
+.ifdef ultimem
+	jsr bsp::save_prog_visual
+	jsr bsp::restore_debug_state
+.endif
+.endmacro
+
+;*******************************************************************************
 ; RESTORE IO
 ; This macro restores the I/O configuration that the debugger and KERNAL
 ; depend on.

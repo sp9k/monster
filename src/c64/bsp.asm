@@ -236,6 +236,91 @@ saved_nmi: .res 2
 .endproc
 
 ;*******************************************************************************
+; trace helpers run only in the MAIN context, stored beneath KERNAL
+.segment "DEBUGGER"
+
+;*******************************************************************************
+; TRACE SHOW
+; Saves the debugger's visible state and replaces it with the user program's
+; (screen, VIC-II registers and color memory) for the duration of a trace
+.export __bsp_trace_show
+.proc __bsp_trace_show
+	jsr __chips_flush	; sync simulated VIC-II registers to the REU copy
+	jsr __bsp_save_debug_visual
+	jmp __bsp_restore_prog_visual
+.endproc
+
+;*******************************************************************************
+; TRACE STORE
+; Mirrors a simulated store to real hardware while tracing so that the
+; user program's screen RAM ($0400-$07ff), VIC-II registers and color memory
+; are updated too
+; IN:
+;  - .XY: the virtual address stored to
+;  - .A:  the byte stored
+; OUT:
+;  - .A: the byte stored
+;  - .X: unaffected
+;  - .Y: unaffected
+.export __bsp_trace_store
+.proc __bsp_trace_store
+	sta @val
+	lda sim::tracing
+	beq @done
+
+	stx @dst
+	sty @dst+1
+	cpy #>$0400
+	bcc @done
+	cpy #>$0800
+	bcc @store		; screen RAM
+	cpy #>$d000
+	bcc @done
+	bne @color
+
+	; VIC-II registers ($d000-$d02e), except IRQ flag/enable
+	cpx #$2f
+	bcs @done
+	cpx #$19
+	beq @done
+	cpx #$1a
+	beq @done
+	bne @io
+
+@color:	cpy #>$d800
+	bcc @done
+	cpy #>$dc00
+	bcs @done
+
+	; check that the user's I/O is mapped
+@io:	ldy #>$d000
+	jsr __chips_mapped
+	ldy @dst+1
+	bcc @done
+
+	; bank in I/O, keeping RAM beneath KERNAL visible
+@store:	php
+	sei
+	lda $01
+	pha
+	lda #$35
+	sta $01
+	lda @val
+@dst=*+1
+	sta $ffff
+	pla
+	sta $01
+	plp
+
+@done:	lda @val
+	rts
+
+@val:	.byte 0
+.endproc
+
+.CODE
+
+;*******************************************************************************
 ; RESTORE VISUAL IO
 ; Restores the virtual VIC-II I/O range+colormap ($d000-$d040) and ($d400-$dbe8)
 .proc restore_visual_io

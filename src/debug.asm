@@ -756,11 +756,7 @@ blank   = scr::blank
 :	jsr blank
 	jsr bsp::install_tracer
 	jsr install_breakpoints
-.ifdef ultimem
-	; swap user's memory in so that it is visible during the trace
-	jsr bsp::save_debug_state	; save the debugger's visible state
-	jsr bsp::restore_prog_visual	; make the user program's state visible
-.endif
+	TRACE_SHOW		; show user program's screen memory
 
 @trace: ; step until a watch/breakpoint triggers or the user interrupts the
 	; trace
@@ -1069,9 +1065,8 @@ __debug_step:
 ;*******************************************************************************
 ; TRACE DONE
 ; If a TRACE is active (the user's visible state was swapped in via
-; __debug_trace), saves the program's (possibly updated) visible state and
-; restores the debugger's.
-.ifdef ultimem
+; __debug_trace), hides it again (see TRACE_HIDE) and restores the
+; debugger's IRQ
 .proc trace_done
 	pha
 	lda sim::tracing
@@ -1082,8 +1077,7 @@ __debug_step:
 	tya
 	pha
 
-	jsr bsp::save_prog_visual	; save the program's (updated) screen
-	jsr bsp::restore_debug_state	; restore the debugger's screen
+	TRACE_HIDE			; restore the debugger's screen
 	jsr unblank			; restore the debugger's IRQ
 	lda #$00
 	sta sim::tracing
@@ -1095,11 +1089,6 @@ __debug_step:
 @done:	pla
 	rts
 .endproc
-.else
-.proc trace_done
-	rts
-.endproc
-.endif
 
 ;*******************************************************************************
 ; SWAPOUT

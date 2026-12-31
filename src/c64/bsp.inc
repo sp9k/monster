@@ -11,6 +11,8 @@ C64_BSP_INC = 1
 .import __bsp_save_debug_visual
 .import __bsp_save_prog_state
 .import __bsp_save_prog_visual
+.import __bsp_trace_show
+.import __bsp_trace_store
 
 .scope bsp
 	install_tracer       = __bsp_install_tracer
@@ -23,6 +25,8 @@ C64_BSP_INC = 1
 	save_debug_visual    = __bsp_save_debug_visual
 	save_prog_state      = __bsp_save_prog_state
 	save_prog_visual     = __bsp_save_prog_visual
+	trace_show           = __bsp_trace_show
+	trace_store          = __bsp_trace_store
 .endscope
 
 .endif

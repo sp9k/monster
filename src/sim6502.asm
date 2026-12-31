@@ -13,6 +13,7 @@
 .include "watches.inc"
 .include "zeropage.inc"
 .ifdef c64
+.include "c64/bsp.inc"
 .include "c64/chips.inc"
 .endif
 
@@ -325,13 +326,13 @@ tracing: .byte 0
 ; TRACE
 ; Executes steps of the 6502 simulator repeatedly until interrupted (the caller
 ; is responsible for installing the interrupt(s) to do this).
-; The caller is also responsible for setting __sim_tracing (and swapping in
-; the user's memory if it is set - see dbg::swap_in)
+; Sets __sim_tracing; the caller is responsible for making the user's visible
+; state live (see TRACE_SHOW) and for clearing __sim_tracing afterwards
 .export __sim_trace
 .proc __sim_trace
-.ifdef ultimem
 	lda #$01
 	sta __sim_tracing
+.ifdef ultimem
 	JUMP FINAL_BANK_SIM, trace
 .else
 	jmp trace
@@ -4068,6 +4069,7 @@ __sim_bus_read_done:
 	jmp drive_store		; the drive's memory
 :
 .ifdef c64
+	jsr bsp::trace_store		; mirror visible writes while tracing
 	jsr __chips_write_cycle
 
 	jsr __chips_mapped		; are chips mapped?

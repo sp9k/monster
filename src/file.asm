@@ -619,6 +619,10 @@ ENDOSPROC
 ;*******************************************************************************
 ; INIT DRIVE
 ; Initializes the drive
+; OUT:
+;  - .X:             drive error code
+;  - .C:             set if the drive's code could not be read
+;  - mem::drive_err: the drive's status message
 OSPROC init_drive
 	ldxy #@i
 	lda #1
@@ -631,7 +635,10 @@ OSPROC init_drive
 	jsr krn::open	; OPEN
 	lda #15
 	jsr krn::close	; CLOSE
-	jmp krn::clrchn
+	jsr krn::clrchn
+
+	; read command channel to ACK drive status
+	jmp io::readerr
 @i:	.byte $49	; 'I'
 ENDOSPROC
 
