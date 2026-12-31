@@ -5674,7 +5674,10 @@ clear_message = text::clrinfo
 ; the current cursor Y position
 .proc rvs_current_line
 	jsr text::rendered_line_len
-	ldy #$00
+	cpx #$00
+	bne :+
+	inx			; line empty, reverse column 0
+:	ldy #$00
 	lda zp::cury
 	jmp scr::rvsline_part
 .endproc
@@ -6730,8 +6733,8 @@ banner_marker: .byte ";;;",0
 	beq @vis
 @visline:
 	; if VISUAL LINE, reverse the entire line
-	jsr text::rendered_line_len
-	jmp @rvs
+	jsr rvs_current_line
+	jmp @renderdone
 
 @vis:	; reverse the line according to the current VISUAL mode
 	lda mem::linebuffer
