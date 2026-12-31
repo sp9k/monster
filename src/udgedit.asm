@@ -12,25 +12,22 @@
 ; It is up to the caller (the editor) to update the source with the data for
 ; the created graphic
 ;
-; The canvas is drawn into a column-major "bitmap" whose geometry is given by
-; the UDG_* constants in the screen mode's layout.inc. Each screen mode provides
-; canvas_on/canvas_off to set up and tear down the display of that area.
 ;*******************************************************************************
 
-.include "expansion.inc"
-.include "../cursor.inc"
-.include "../key.inc"
-.include "../keycodes.inc"
-.include "../layout.inc"
-.include "../macros.inc"
-.include "../memory.inc"
-.include "../ui.inc"
-.include "../text.inc"
-.include "../ram.inc"
-.include "../zeropage.inc"
+.include "cursor.inc"
+.include "key.inc"
+.include "keycodes.inc"
+.include "layout.inc"
+.include "macros.inc"
+.include "memory.inc"
+.include "ui.inc"
+.include "text.inc"
+.include "ram.inc"
+.include "zeropage.inc"
 
 .import __udg_canvas_on
 .import __udg_canvas_off
+.import __udg_canvas_update
 
 ;*******************************************************************************
 PIXEL_SIZE = 4		; size of each pixel in the editor
@@ -70,16 +67,8 @@ udg = r8	; buffer where character data is stored (8 bytes)
 	jsr __udg_canvas_on
 	jsr clrcanvas
 
-	; set aux color to light blue (preserve volume)
-	lda $900e
-	and #$0f
-	ora #$e0
-	sta $900e
-
 	lda #$00
 	sta multicolor		; multicolor off
-
-	jsr init_mc		; init multicolor mode
 
 	; parse linebuffer, populate udg (r8) if line contains a .db directive
 	jsr parse_bytes
@@ -101,12 +90,14 @@ udg = r8	; buffer where character data is stored (8 bytes)
 	stxy cur_tmr
 
 	jsr refresh_status
+	jsr __udg_canvas_update
 
 @main:	decw cur_tmr
 	bne :+
 	lda cur_tmr+1
 	bne :+
 	jsr curtoggle
+	jsr __udg_canvas_update
 	ldxy #CUR_DELAY
 	stxy cur_tmr
 
@@ -118,15 +109,14 @@ udg = r8	; buffer where character data is stored (8 bytes)
 	cmp #K_QUIT
 	beq @ret
 	jsr handlekey
+	jsr __udg_canvas_update
 	jmp @main
 
-@ok:	jsr init_mc	; de-init multicolor mode
-	jsr __udg_canvas_off
+@ok:	jsr __udg_canvas_off
 	lda result
 	rts
 
-@ret:	jsr init_mc	; de-init multicolor mode
-	jsr __udg_canvas_off
+@ret:	jsr __udg_canvas_off
 	lda #$00	; no graphic created
 	rts
 .endproc
@@ -870,33 +860,6 @@ plot3:	lda #$03
 @skipws:
 	incw @buff
 	jmp @parsebyte
-.endproc
-
-;*******************************************************************************
-; INIT MC
-; Initializes multicolor mode for all cells used by the UDG editor
-.proc init_mc
-@color=r0
-	; toggle multicolor for all cells (including border cells)
-	ldxy #UDG_MC_ADDR
-	stxy @color
-
-	ldx #UDG_MC_ROWS
-@l0:	ldy #UDG_MC_COLS-1
-@l1:	lda (@color),y
-	eor #$08
-	sta (@color),y
-	dey
-	bpl @l1
-	lda @color
-	clc
-	adc #UDG_MC_STRIDE
-	sta @color
-	bcc :+
-	inc @color+1
-:	dex
-	bne @l0
-	rts
 .endproc
 
 ;*******************************************************************************

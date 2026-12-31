@@ -43,6 +43,7 @@ __sid_zp_reu = REU_SID_ZP_ADDR
 __sid_image_reu = REU_SID_IMAGE_ADDR
 .segment "SIDGATE"
 .export __sid_active
+.export __sid_paused = paused
 __sid_active: .byte 0
 paused:       .byte 0
 zero:         .byte 0	; DMA reads physical RAM, not the cartridge ROM

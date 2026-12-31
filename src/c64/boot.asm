@@ -40,6 +40,7 @@
 .import __KEYDECODE_LOAD__,   __KEYDECODE_RUN__,   __KEYDECODE_SIZE__
 .import __SIDGATE_LOAD__,     __SIDGATE_RUN__,     __SIDGATE_SIZE__
 .import __CHIPCODE_LOAD__,    __CHIPCODE_RUN__,    __CHIPCODE_SIZE__
+.import __UDGEDIT_LOAD__,     __UDGEDIT_RUN__,     __UDGEDIT_SIZE__
 
 .segment "SETUP"
 
@@ -242,6 +243,7 @@ relocs:
 .word __KEYDECODE_LOAD__,   __KEYDECODE_RUN__,   __KEYDECODE_SIZE__
 .word __SIDGATE_LOAD__,     __SIDGATE_RUN__,     __SIDGATE_SIZE__
 .word __CHIPCODE_LOAD__,    __CHIPCODE_RUN__,    __CHIPCODE_SIZE__
+.word __UDGEDIT_LOAD__,     __UDGEDIT_RUN__,     __UDGEDIT_SIZE__
 .word __EDITCODE_LOAD__,    __EDITCODE_RUN__,    __EDITCODE_SIZE__
 .word __DATA_LOAD__,        __DATA_RUN__,        __DATA_SIZE__
 .word __IRQ_LOAD__,         __IRQ_RUN__,         __IRQ_SIZE__

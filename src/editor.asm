@@ -68,6 +68,7 @@
 .include "ui.inc"
 .include "util.inc"
 .include "vmem.inc"
+.include "udgedit.inc"
 .include "watches.inc"
 .include "zeropage.inc"
 
@@ -76,7 +77,6 @@
 .macpack longbranch
 
 .ifdef vic20
-.include "vic20/udgedit.inc"
 .ifdef soft4x8
 .include "vic20/soft4x8/bitmap.inc"
 .endif
@@ -3789,11 +3789,12 @@ edit_set_breakpoint:
 @done:	rts
 .endproc
 
+.PUSHSEG
+BANKED_CODE "EDITMAIN"
 ;*******************************************************************************
 ; UDG_EDIT
 ; Activates the UDG character editor module
 .proc udgedit
-.ifdef vic20
 @cnt=zp::editortmp
 @save=zp::editortmp+1
 @result=r7
@@ -3864,16 +3865,11 @@ edit_set_breakpoint:
 	jsr draw_active_line
 	jmp sync_cur
 @ret:	rts
-.PUSHSEG
-.RODATA
+
 @db_text:
 	.byte " bd."	; ".db " (backwards)
-.POPSEG
-.else
-	; not supported
-	rts
-.endif
 .endproc
+.POPSEG
 
 ;*******************************************************************************
 ; BUFFER NAVIGATION HANDLERS

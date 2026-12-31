@@ -45,7 +45,11 @@ DEBUG_REG_CHANGED_COLOR = TEXT_COLOR	; color for register that was changed durin
 
 ;*******************************************************************************
 ; BEEP SETTINGS
-BEEP_TONE           = $dd
-BEEP_ERR_TONE       = $a4
-BEEP_VOL            = $0c
-SHORT_BEEP_DURATION = 10
+BEEP_SID            = $d40e	; address of SID to play beep
+BEEP_FREQ           = $1cd6	; ~440Hz
+BEEP_PULSE_WIDTH    = $0800	; 50% duty cycle
+BEEP_AD             = $06	; instant attack / ~200ms decay
+BEEP_SR             = $00	; 0 sustain
+BEEP_WAVE           = $40	; pulse waveform, gate bit clear
+BEEP_VOL            = $0f	; master volume, filters off
+SHORT_BEEP_DURATION = 10	; frames before gate release

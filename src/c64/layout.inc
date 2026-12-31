@@ -46,3 +46,15 @@ DEBUG_INFO_STOP_ROW = SCREEN_HEIGHT-1
 
 ; character(s) that identify EXTENDED mode in the monitor prompt
 .define EXTENDED_PROMPT 'e'
+
+;*******************************************************************************
+; UDG EDITOR CANVAS
+; geometry of the shadow bitmap the UDG editor draws its canvas into
+; (displayed by c64/udgedit.asm as a 2x2 block of multicolor sprites)
+.global __udg_shadow
+UDG_ROW        = 7		; screen row of the canvas's top-left corner
+UDG_COL        = 17		; screen column of the canvas's top-left corner
+UDG_BITMAP     = __udg_shadow	; address of shadow bitmap column 0
+UDG_COL_STRIDE = 34		; bytes per 8-pixel wide shadow bitmap column
+UDG_CANVAS_X   = 8		; canvas start column (in pixels)
+UDG_CANVAS_Y   = 1		; canvas start row (in pixels)

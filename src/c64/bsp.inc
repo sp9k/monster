@@ -7,6 +7,7 @@ C64_BSP_INC = 1
 .import __bsp_restore_debug_visual
 .import __bsp_restore_prog_visual
 .import __bsp_restore_prog_state
+.import __bsp_save_debug_ram
 .import __bsp_save_debug_state
 .import __bsp_save_debug_visual
 .import __bsp_save_prog_state
@@ -21,6 +22,7 @@ C64_BSP_INC = 1
 	restore_prog_state   = __bsp_restore_prog_state
 	restore_prog_visual  = __bsp_restore_prog_visual
 	restore_debug_visual = __bsp_restore_debug_visual
+	save_debug_ram       = __bsp_save_debug_ram
 	save_debug_state     = __bsp_save_debug_state
 	save_debug_visual    = __bsp_save_debug_visual
 	save_prog_state      = __bsp_save_prog_state

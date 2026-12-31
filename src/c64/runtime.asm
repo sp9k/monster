@@ -87,7 +87,7 @@ nop_handler:
 	stx @save_sp
 
 	jsr __run_init
-	jsr bsp::save_debug_state
+	jsr bsp::save_debug_ram
 
 	ldxy #@save_dbg_done		; need to pass return address
 	jmp dbg::save_debug_zp
@@ -209,7 +209,7 @@ nop_handler:
 	jsr reu::load
 
 	; save Monster before replacing its simulator
-	jsr bsp::save_debug_state
+	jsr bsp::save_debug_ram
 
 	ldxy #$d800
 	stxy reu::c64addr

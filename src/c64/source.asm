@@ -104,9 +104,7 @@ readbuf: .res READ_CHUNK
 
 	ldxy #$ffff
 	stxy reu::txlen
-	jsr reu::zero
-
-	rts
+	jmp reu::zero
 .endproc
 
 ;*******************************************************************************

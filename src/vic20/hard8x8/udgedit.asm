@@ -22,10 +22,10 @@ BLOCK_ADDR    = SCREEN_ADDR+UDG_ROW*PHYS_COLS+CONTENT_COL+UDG_COL
 .segment "UDGEDIT"
 
 ;*******************************************************************************
-; CANVAS ON
+; MODE ON
 ; Prepares the UDG editor's canvas area for display
-.export __udg_canvas_on
-.proc __udg_canvas_on
+.export __udg_mode_on
+.proc __udg_mode_on
 @src=r0
 @dst=r2
 	; copy ROM character set to the RAM character set
@@ -66,10 +66,10 @@ BLOCK_ADDR    = SCREEN_ADDR+UDG_ROW*PHYS_COLS+CONTENT_COL+UDG_COL
 .endproc
 
 ;*******************************************************************************
-; CANVAS OFF
+; MODE OFF
 ; Restores the display after the UDG editor exits
-.export __udg_canvas_off
-.proc __udg_canvas_off
+.export __udg_mode_off
+.proc __udg_mode_off
 	; blank the canvas block
 	lda #' '
 	ldx #$00

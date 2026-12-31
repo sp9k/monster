@@ -9,6 +9,7 @@
 ; TWW/CTR
 ;*******************************************************************************
 
+.include "../beep.inc"
 .include "../macros.inc"
 .include "../keycodes.inc"
 .include "../zeropage.inc"
@@ -74,9 +75,11 @@ KERNAL_KEYTABS = $eb79	; KERNAL decode table addresses (normal/SHIFT/C=/CTRL)
 
 ;*******************************************************************************
 ; KEYSCAN
-; Scans the keyboard and appends any new or repeating key to the KERNAL
-; keyboard buffer ($0277/$c6)
+; Runs the beeper, then scans the keyboard and appends any new or repeating
+; key to the KERNAL keyboard buffer ($0277/$c6)
 .proc keyscan
+	jsr beep::update
+
 	jsr scan
 	bcs @reset		; no valid input: restart the repeat delay
 	sty $028d		; modifier flags (KERNAL SHFLAG format)

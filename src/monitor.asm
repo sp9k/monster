@@ -216,9 +216,7 @@ __monitor_window:
 	bne :+
 	jsr gui::maximize
 @redrawline:
-.ifdef vic20
 	CALL FINAL_BANK_MONITOR, hl_update	; redraw may have recolored rows
-.endif
 	lda zp::cury
 	jsr text::drawline	; redraw the input line being edited
 	jmp @handled
@@ -547,9 +545,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	sta dbg::interface
 
 	jsr __monitor_install_nmi
-.ifdef vic20
 	jsr hl_update		; draw highlights for the current memory mode
-.endif
 
 	; treat whitespace as separator for expressions in the monitor
 	lda #$01
@@ -651,9 +647,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 	php			; save error bit (.C)
 	pha
 	jsr end_io		; restore the screen if command blanked it
-.ifdef vic20
 	jsr hl_update		; the command may have changed modes or redrawn
-.endif
 
 	; close the output file (if not screen)
 	lda __monitor_outfile
@@ -700,9 +694,7 @@ BANKED_SEG "CONSOLE", FINAL_BANK_MONITOR
 @leave:	; restore expression parsing so that whitespace is not considered
 	; a separator
 	pha
-.ifdef vic20
 	jsr hl_color		; give the highlights back to the raster IRQ
-.endif
 	lda #$00
 	CALL FINAL_BANK_EXPR, expr::end_on_ws
 	pla
@@ -1089,9 +1081,7 @@ view_line  = zp::debuggertmp+6
 	CALLMAIN dbg::update_line_view
 
 @updated:
-.ifdef vic20
 	jsr hl_update		; the view may have scrolled or recolored rows
-.endif
 
 	; save the editor's cursor (it moved to the new PC's line) and
 	; restore the monitor's
@@ -1484,6 +1474,36 @@ rowshi:
 	ldy #$00
 	ldx #SCREEN_WIDTH
 	JUMPMAIN scr::rvsline_part_physical
+.endproc
+
+.elseif .defined(c64)
+;*******************************************************************************
+; HL UPDATE
+; Draws the screen's row highlights in the style for the current memory mode.
+; In DRIVE mode, the screen is often blanked so using normal IRQ-based
+; highlights is not possible.
+.proc hl_update
+	; TODO:
+	rts
+.endproc
+
+;*******************************************************************************
+; HL BITMAP
+; Draws every highlighted row in reverse video and sets its raster color to the
+; normal one.  Its color index (mem::rowcolors_idx) is left alone, so
+; hl_color can restore the color.
+.proc hl_bitmap
+	; TODO:
+	rts
+.endproc
+
+;*******************************************************************************
+; HL COLOR
+; Undoes hl_bitmap: rows it reversed are drawn normally again and get their
+; highlight color back from the raster IRQ.
+.proc hl_color
+	; TODO:
+	rts
 .endproc
 .endif
 

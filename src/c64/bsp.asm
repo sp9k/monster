@@ -95,41 +95,44 @@ saved_nmi: .res 2
 
 ;*******************************************************************************
 ; RESTORE DEBUG STATE
+; Restores the RAM saved by SAVE DEBUG RAM and the debugger's visible state
 .export __bsp_restore_debug_state
 .proc __bsp_restore_debug_state
-	; just restore everything
-	ldxy #$0800
-	stxy reu::c64addr
-	stxy reu::reuaddr
-	lda #^REU_BACKUP_ADDR
-	sta reu::reuaddr+2
-
-	ldxy #$10000-$800
-	stxy reu::txlen
+	jsr setup_debug_ram
 	jsr reu::load_delayed
-
-	jsr __bsp_restore_debug_visual
-	rts
+	jmp __bsp_restore_debug_visual
 .endproc
 
 ;*******************************************************************************
 ; SAVE DEBUG STATE
+; Saves the debugger's visible state (screen, VIC-II registers and color)
 .export __bsp_save_debug_state
-.proc __bsp_save_debug_state
-	jsr __sid_stop
+__bsp_save_debug_state = __bsp_save_debug_visual
 
-	; just save everything
-	; TODO: don't be lazy
+;*******************************************************************************
+; SAVE DEBUG RAM
+; Saves all of Monster's RAM ($0800-$ffff) and the debugger's visible state
+; for a native run of the user program
+.export __bsp_save_debug_ram
+.proc __bsp_save_debug_ram
+	jsr __sid_stop
+	jsr setup_debug_ram
+	jsr reu::store_delayed
+	jmp __bsp_save_debug_visual
+.endproc
+
+;*******************************************************************************
+; SETUP DEBUG RAM
+; Sets the REU transfer registers for Monster's RAM backup ($0800-$ffff)
+.proc setup_debug_ram
 	ldxy #$0800
 	stxy reu::c64addr
 	stxy reu::reuaddr
 	lda #^REU_BACKUP_ADDR
 	sta reu::reuaddr+2
-
 	ldxy #$10000-$800
 	stxy reu::txlen
-	jsr reu::store_delayed
-	jmp __bsp_save_debug_visual
+	rts
 .endproc
 
 ;*******************************************************************************
