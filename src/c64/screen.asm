@@ -2,6 +2,7 @@
 ; SCREEN.ASM
 ;*******************************************************************************
 
+.include "markers.inc"
 .include "prefs.inc"
 .include "reu.inc"
 .include "../config.inc"
@@ -55,6 +56,7 @@
 	lda #$00
 	sta $d020
 	sta $d021
+	jsr markers::init
 	IO_DONE
 
 	rts

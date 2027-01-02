@@ -3,6 +3,7 @@
 ; This file contains C64-specific helpers for things like debugging/tracing
 ;*******************************************************************************
 
+.include "markers.inc"
 .include "sidplay.inc"
 .include "chips.inc"
 .include "../macros.inc"
@@ -181,6 +182,10 @@ __bsp_save_debug_state = __bsp_save_debug_visual
 ; RESTORE DEBUG VISUAL
 .export __bsp_restore_debug_visual
 .proc __bsp_restore_debug_visual
+	; show side border markers again
+	lda #$00
+	sta markers::suspend+MARKERS_TRACE
+
 	; load the screen
 	ldxy #$0400
 	stxy reu::c64addr
@@ -224,6 +229,10 @@ __bsp_save_debug_state = __bsp_save_debug_visual
 ; RESTORE PROG VISUAL
 .export __bsp_restore_prog_visual
 .proc __bsp_restore_prog_visual
+	; hide side border markers
+	lda #$01
+	sta markers::suspend+MARKERS_TRACE
+
 	; load the character data for the screen
 	ldxy #$0400
 	stxy reu::c64addr

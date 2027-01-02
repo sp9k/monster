@@ -38,6 +38,7 @@
 .import __EDITCODE_LOAD__,    __EDITCODE_RUN__,    __EDITCODE_SIZE__
 .import __BOOTLDR_LOAD__,     __BOOTLDR_RUN__,     __BOOTLDR_SIZE__
 .import __KEYDECODE_LOAD__,   __KEYDECODE_RUN__,   __KEYDECODE_SIZE__
+.import __MARKERS_LOAD__,     __MARKERS_RUN__,     __MARKERS_SIZE__
 .import __SIDGATE_LOAD__,     __SIDGATE_RUN__,     __SIDGATE_SIZE__
 .import __CHIPCODE_LOAD__,    __CHIPCODE_RUN__,    __CHIPCODE_SIZE__
 .import __UDGEDIT_LOAD__,     __UDGEDIT_RUN__,     __UDGEDIT_SIZE__
@@ -241,6 +242,7 @@
 ; (load, run, size) for each segment of the resident image
 relocs:
 .word __KEYDECODE_LOAD__,   __KEYDECODE_RUN__,   __KEYDECODE_SIZE__
+.word __MARKERS_LOAD__,     __MARKERS_RUN__,     __MARKERS_SIZE__
 .word __SIDGATE_LOAD__,     __SIDGATE_RUN__,     __SIDGATE_SIZE__
 .word __CHIPCODE_LOAD__,    __CHIPCODE_RUN__,    __CHIPCODE_SIZE__
 .word __UDGEDIT_LOAD__,     __UDGEDIT_RUN__,     __UDGEDIT_SIZE__

@@ -13,6 +13,7 @@
 .include "../macros.inc"
 .include "../keycodes.inc"
 .include "../zeropage.inc"
+.include "markers.inc"
 .include "sidplay.inc"
 
 .import __ram_mem01
@@ -496,7 +497,8 @@ ctrlcodes:
 
 ;*******************************************************************************
 ; SYS_UPDATE
-; Scans the keyboard each frame and services the two SID timing sources.
+; Handles the side border marker raster events, scans the keyboard each frame
+; and services the two SID timing sources.
 ; It is relocated to a place where it may be called from any bank
 .proc sys_update
 	lda $01
@@ -513,6 +515,11 @@ ctrlcodes:
 	bcc @cia
 	lda #1
 	sta $d019
+
+	; handle side border markers
+	jsr markers::irq
+	bcc @cia
+
 	; scan once per frame, including frames without a playing tune
 	lda zp::keytab
 	pha

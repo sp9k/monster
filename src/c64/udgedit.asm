@@ -6,6 +6,7 @@
 ; of the text screen.
 ;*******************************************************************************
 
+.include "markers.inc"
 .include "prefs.inc"
 .include "../layout.inc"
 .include "../macros.inc"
@@ -60,6 +61,9 @@ saved: .res SAVE_LEN
 .export __udg_canvas_on
 .proc __udg_canvas_on
 @dst=r0
+	lda #$01
+	sta markers::suspend+MARKERS_UDG
+
 	; save the workspace under the sprite data and clear the sprites
 	ldx #SAVE_LEN
 :	lda SAVE_ADDR-1,x
@@ -143,6 +147,9 @@ saved: .res SAVE_LEN
 	lda #$00
 	sta $d015
 	IO_DONE
+
+	lda #$00
+	sta markers::suspend+MARKERS_UDG
 
 	; restore the workspace under the sprite data
 	ldx #SAVE_LEN
