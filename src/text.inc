@@ -51,8 +51,6 @@ TEXT_REPLACE = 0
 RVS_ON  = $ff
 RVS_OFF = $00
 
-BREAKPOINT_CHAR     = 133
-BREAKPOINT_OFF_CHAR = 134
 CH_R_ARROW	    = 135
 
 ;*******************************************************************************

@@ -566,12 +566,11 @@ LINES           = 263
 @print:
 	; display a symbol if the breakpoint is active
 	ldx @offset
-	ldy #BREAKPOINT_OFF_CHAR
-	lda dbg::breakpoint_flags,x
+	lda #BREAKPOINT_OFF_CHAR
+	ldy dbg::breakpoint_flags,x
 	beq :+
-	dey				; ldy #BREAKPOINT_CHAR
-:	tya
-	ldy #$00
+	lda #BREAKPOINT_CHAR
+:	ldy #$00
 	sta (@format_str),y
 
 	; push the breakpoint ID

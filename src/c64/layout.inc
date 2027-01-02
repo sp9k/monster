@@ -47,6 +47,9 @@ DEBUG_INFO_STOP_ROW = SCREEN_HEIGHT-1
 ; character(s) that identify EXTENDED mode in the monitor prompt
 .define EXTENDED_PROMPT 'e'
 
+BREAKPOINT_CHAR     = '*'
+BREAKPOINT_OFF_CHAR = '-'
+
 ;*******************************************************************************
 ; UDG EDITOR CANVAS
 ; geometry of the shadow bitmap the UDG editor draws its canvas into

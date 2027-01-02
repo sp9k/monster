@@ -1,4 +1,5 @@
 .include "../prefs.inc"
+.include "layout.inc"
 .include "../settings.inc"
 .include "../../asmflags.inc"
 .include "../../debug.inc"

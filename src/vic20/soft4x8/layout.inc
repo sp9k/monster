@@ -61,3 +61,6 @@ DEBUG_INFO_STOP_ROW = 23
 ; character(s) that identify EXTENDED mode in the monitor prompt
 ; stylized "Ex" glyph (left and right halves)
 .define EXTENDED_PROMPT 143,144
+
+BREAKPOINT_CHAR     = 133
+BREAKPOINT_OFF_CHAR = 134
