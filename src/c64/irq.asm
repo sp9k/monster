@@ -70,7 +70,7 @@
 ; CONSTANTS
 MAX_ROLLOVER = 3	; max keys held at once before the scan is rejected
 REPEAT_DELAY = 16	; frames a key is held before it starts repeating
-REPEAT_RATE  = 4	; frames between repeats of a held key
+REPEAT_RATE  = 1	; min frames between key repeats
 
 KERNAL_KEYTABS = $eb79	; KERNAL decode table addresses (normal/SHIFT/C=/CTRL)
 
@@ -110,7 +110,13 @@ KERNAL_KEYTABS = $eb79	; KERNAL decode table addresses (normal/SHIFT/C=/CTRL)
 	rts
 
 	; count down to the next repeat
-@tick:	dec rptcnt
+@tick:	ldx rptcnt
+	dex
+	beq @due
+	stx rptcnt
+	rts
+
+@due:	ldx $c6
 	bne @done
 	ldx #REPEAT_RATE
 	stx rptcnt

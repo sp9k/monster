@@ -49,6 +49,7 @@ DEBUG_INFO_STOP_ROW = SCREEN_HEIGHT-1
 
 BREAKPOINT_CHAR     = '*'
 BREAKPOINT_OFF_CHAR = '-'
+CH_R_ARROW          = '>'
 
 ;*******************************************************************************
 ; UDG EDITOR CANVAS

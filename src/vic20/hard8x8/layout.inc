@@ -76,5 +76,6 @@ DEBUG_INFO_STOP_ROW = 22
 ; character(s) that identify EXTENDED mode in the monitor prompt
 .define EXTENDED_PROMPT 'e'
 
-BREAKPOINT_CHAR     = 133
-BREAKPOINT_OFF_CHAR = 134
+BREAKPOINT_CHAR     = '*'
+BREAKPOINT_OFF_CHAR = ' '
+CH_R_ARROW          = '>'

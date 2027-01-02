@@ -51,8 +51,6 @@ TEXT_REPLACE = 0
 RVS_ON  = $ff
 RVS_OFF = $00
 
-CH_R_ARROW	    = 135
-
 ;*******************************************************************************
 ; RENDER STR
 ; Renders the format string in .XY (with any variadic args on the stack).

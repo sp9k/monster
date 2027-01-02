@@ -3,6 +3,7 @@
 ; This file contains string constants used throughout the program.
 ;*******************************************************************************
 
+.include "layout.inc"
 .include "text.inc"
 
 .define yes_no "(", $79, "/", $6e, ")"		; lowercase (y/n)
