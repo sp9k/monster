@@ -124,4 +124,5 @@ NUM_TABLES   = 9
 .export __prefs_load
 .proc __prefs_load
 	; TODO:
+	rts
 .endproc
